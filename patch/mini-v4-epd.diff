@@ -1,0 +1,68 @@
+--- a/display/epd.c	2026-11-29 01:34:14.000000000 +0000
++++ b/display/epd.c	2026-12-05 14:00:58.616868143 +0000
+@@ -1168,13 +1168,14 @@
+     return n;
+ }
+ 
+-enum { M_AUTO, M_FULL, M_DU, M_GC16, M_REAGL, M_CLEAN, M_QPASS };
++enum { M_AUTO, M_FULL, M_DU, M_DU4, M_GC16, M_REAGL, M_CLEAN, M_QPASS };
+ static int mode_rank(int m)
+ {
+     switch (m) {
+-    case M_FULL:  return 4;
+-    case M_GC16:  return 3;
+-    case M_REAGL: return 2;
++    case M_FULL:  return 5;
++    case M_GC16:  return 4;
++    case M_REAGL: return 3;
++    case M_DU4:   return 2;
+     case M_DU:    return 1;
+     default:      return 0;
+     }
+@@ -1191,6 +1192,7 @@
+     switch (mode) {
+     case M_FULL:  c->is_flashing = true; c->wfm_mode = use_color_wfm ? WFM_GCC16 : WFM_GC16; break;
+     case M_DU:    c->wfm_mode = WFM_DU; break;
++    case M_DU4:   c->wfm_mode = use_color_wfm ? WFM_DU : WFM_DU4; break;
+     case M_GC16:  c->wfm_mode = use_color_wfm ? WFM_GCC16 : WFM_GC16; break;
+     case M_REAGL: c->wfm_mode = use_color_wfm ? WFM_GLRC16 : WFM_REAGL; break;
+     /* FULL: every pixel of the area is driven. PARTIAL only drives pixels whose value changed, and after a DU refresh the
+@@ -1410,6 +1412,7 @@
+     u.region.top = (uint32_t)y; u.region.left = (uint32_t)x; u.region.width = (uint32_t)w; u.region.height = (uint32_t)h;
+     switch (c->wfm_mode) {
+     case WFM_DU:    u.waveform_mode = 1; break;
++    case WFM_DU4:   u.waveform_mode = 7; break;
+     case WFM_A2:    u.waveform_mode = 6; break;     /* hwtcon A2 */
+     case WFM_GC16:  u.waveform_mode = 2; break;
+     case WFM_GL16:  u.waveform_mode = 3; break;
+@@ -1511,7 +1514,7 @@
+ static void qp_note(const uint8_t *buf, int x, int y, int w, int h, int full, int lowq, long long t,
+                     int ib_done, int ib_nt, int a0, int b0, int a1, int b1)
+ {
+-    if (qpass_ms <= 0 || g_cleaning || ui_mode == 2) return;
++    if (qpass_ms <= 0 || g_cleaning || ui_mode == 2 || ui_mode == 4) return;
+     if (full) {      /* a REAGL / GC16 FULL that covers the remembered picture leaves nothing to do */
+         if (qp_valid && x <= qp_x0 && y <= qp_y0 && x + w >= qp_x1 && y + h >= qp_y1) { qp_valid = 0; qp_n = 0; qp_lowq = 0; }
+         return;
+@@ -1556,10 +1559,10 @@
+        uses the fast one, otherwise a tap that touches the header and the list queues several slow refreshes */
+     int large = frame_big || (long)w * h > (long)W * H * 85 / 100;
+     int flash = mode == M_FULL;
+-    WFM_MODE_INDEX_T aw = ui_mode == 1 ? WFM_GL16 : ui_mode == 2 ? WFM_DU : ui_mode == 3 ? WFM_AUTO : (large ? WFM_REAGL : WFM_DU);
++    WFM_MODE_INDEX_T aw = ui_mode == 1 ? WFM_GL16 : ui_mode == 2 ? WFM_DU : ui_mode == 3 ? WFM_AUTO : ui_mode == 4 ? (large ? WFM_DU4 : WFM_DU) : (large ? WFM_REAGL : WFM_DU);
+     if (g_scroll && scroll_a2 && mode == M_AUTO && !g_color) aw = WFM_A2;      /* touch scroll, A2 locked for the drag */
+     else if ((g_burst || g_scroll) && mode == M_AUTO && ui_mode != 2) aw = WFM_DU;   /* burst / touch scroll: DU now, 16-gray pass later */
+-    else if (img_gray_pct > 0 && mode == M_AUTO && ui_mode == 0 && aw == WFM_DU && w >= 48 && h >= 48 && !g_cleaning &&
++    else if (img_gray_pct > 0 && mode == M_AUTO && (ui_mode == 0 || ui_mode == 4) && (aw == WFM_DU || aw == WFM_DU4) && w >= 48 && h >= 48 && !g_cleaning &&
+              gray_share(buf, w, h) >= img_gray_pct) aw = WFM_GL16;         /* a picture: 16 grays instead of a 1-bit dot pattern */
+     set_wfm(&c, mode, aw);
+     /* Compute img_box() once and reuse for both text_no_dither and qp_note */
+@@ -2754,7 +2757,7 @@
+                                       ((lf >= 0 && lf <= 3) ? lf : 0) != g_lightf || (dk == 1) != g_darken;
+                     settle_ms = st < 0 ? 0 : st > 500 ? 500 : st;
+                     g_gamma = gm; dither = (uint8_t)dt; flash_every = fe < 0 ? 0 : fe; g_invert = iv != 0;
+-                    ui_mode = (um >= 0 && um <= 3) ? um : 0;
++                    ui_mode = (um >= 0 && um <= 4) ? um : 0;
+                     g_lightf = (lf >= 0 && lf <= 3) ? lf : 0; g_darken = dk == 1;
+                     if (lut_changed) build_lut(g_gamma);
+                     fprintf(stderr, "epd: set contrast=%.2f dither=%d flash=%d invert=%d mode=%d settle=%d lightf=%d darken=%d%s\n",

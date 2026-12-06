@@ -1,0 +1,26 @@
+# Secrets & keys (never commit)
+*hostkey*
+*id_ed25519*
+*id_rsa*
+*.pem
+*.key
+*.secret
+my-public-keys.txt
+authorized_keys
+workers.json
+settings.test
+
+# Build & device images
+*.img
+*.qcow2
+*.tar.gz
+*.apk
+*.odex
+*.art
+*.prof
+*.ppm
+*.png
+*.log
+*.err
+*.jsonl
+.v4-overlay-backup/

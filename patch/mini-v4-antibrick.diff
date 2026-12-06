@@ -1,0 +1,61 @@
+--- /home/aaa/veradroid-mini/host/boot/veradroid.sh	2026-12-05 20:29:02.030931961 +0800
++++ /home/aaa/vd-mini/host-stage/host/boot/veradroid.sh	2026-12-06 11:21:34.564839181 +0800
+@@ -23,6 +23,8 @@
+ VD=${VD:-$(cd "$(dirname "$0")/.." && pwd)}
+ . "$VD/boot/lib/common.sh"
+ for m in settings memory memkeep appslim slim props freeze kmod framework container input network sleep status cmd watchdog afterboot splash bootwatch diagboot mini-diag mini-update compile energy tz tester bgnice; do . "$VD/boot/lib/$m.sh"; done
++[ -f "$VD/boot/lib/safety.sh" ] && . "$VD/boot/lib/safety.sh"
++[ -f "$VD/boot/lib/lifeline.sh" ] && . "$VD/boot/lib/lifeline.sh"
+ mkdir -p $SYS $W
+ # 上次停在某个应用时留下的“当前应用显示参数”不带进这一次（开机时前台是桌面；appprof.sh）。
+ # 解冻（Android 冻着、还活着）时不删：显示桥一直在跑，手里还是那个应用的参数（比如微信读书的 KFB_MODE=1 / FLASH=6）。以前这里删了，
+@@ -329,6 +331,9 @@
+     sleep 1
+ done
+ [ $i -gt 0 ] && { ws=$i; storage_mount; log_reopen; t "previous stop.sh finished after ${ws}s, starting"; }   # storage_mount 自己也用 i
++# vd-lifeline + vd-safety: arm rescue SSH & check preflight before stopping Kindle UI
++type lifeline_arm >/dev/null 2>&1 && lifeline_arm
++type safety_preflight >/dev/null 2>&1 && { safety_preflight || { t "safety: preflight refused, staying in the Kindle UI"; exit 1; }; }
+ sh $VD/boot/stop.sh --stale >/dev/null 2>&1
+ rm -f $SYS/settings.app $W/appprof.pkg      # 上次运行时某个应用的显示参数：冷启动从桌面开始
+ storage_mount || { vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
+@@ -377,7 +382,7 @@
+ type appprof_density_boot >/dev/null 2>&1 && appprof_density_boot
+ touch_setup
+ # 找不到触摸屏就不要继续：Android 起来也操作不了，而 Kindle 界面已经停了。恢复 Kindle 界面后退出。
+-input_start || { t "no usable touch screen: stopping"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：找不到触摸屏，没有启动" "VeraDroid: no usable touch screen, not started"; exit 1; }
++input_start || { type safety_fail >/dev/null 2>&1 && safety_fail "input_start failed"; t "no usable touch screen: stopping"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：找不到触摸屏，没有启动" "VeraDroid: no usable touch screen, not started"; exit 1; }
+ echo "androidboot.hardware=kindle androidboot.zygote=zygote32" > $W/cmdline
+ # 没有 net 命名空间：系统和 Kindle 共用网络，让 netd / 以太网服务进 hostnet 模式（只读、不改 Kindle 的网络）
+ hostns && echo "androidboot.hardware=kindle androidboot.zygote=zygote32 androidboot.vdhostnet=1" > $W/cmdline
+@@ -395,7 +400,7 @@
+ type boot_heal_pre >/dev/null 2>&1 && boot_heal_pre   # 上一轮开机卡住：只清包管理缓存（bootwatch.sh）
+ type media_prepare >/dev/null 2>&1 && media_prepare   # 用户在存储页点过“书和媒体放在 Kindle 空间”的开关：容器起来之前（Android 没在运行）搬文件，先拷贝核对、再删原件（media.sh）
+ type ensure_installd_dirs >/dev/null 2>&1 && ensure_installd_dirs   # Pre-create /data/misc/profiles/{cur/0,ref} before PackageManagerService reconcileAppsData
+-container_start || { log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：系统没能启动（容器起不来），已回到 Kindle" "VeraDroid: Android could not be started, back to Kindle"; exit 1; }
++container_start || { type safety_fail >/dev/null 2>&1 && safety_fail "container_start failed"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：系统没能启动（容器起不来），已回到 Kindle" "VeraDroid: Android could not be started, back to Kindle"; exit 1; }
+ bat_baseline       # 电量统计起点（energy.sh）
+ net_start
+ echo "$APP" > $X/ctl/app
+--- /home/aaa/veradroid-mini/host/boot/lib/watchdog.sh	2026-12-05 20:29:02.029931953 +0800
++++ /home/aaa/vd-mini/host-stage/host/boot/lib/watchdog.sh	2026-12-06 11:21:34.568013776 +0800
+@@ -508,7 +508,7 @@
+     while :; do
+         if [ -f $W/saver_frozen ] || [ -f $W/frozen ]; then sleep_for=60; else sleep_for=20; fi
+         sleep $sleep_for
+-        kill -0 $P 2>/dev/null || { t "system exited"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; break; }
++        kill -0 $P 2>/dev/null || { t "system exited"; [ ! -f $W/booted ] && type safety_fail >/dev/null 2>&1 && safety_fail "system exited before boot_completed"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; break; }
+         wd_tick=$((wd_tick + 1))
+         wd_settings_sync
+         lmk_kernel_tune 2>/dev/null || true
+--- /home/aaa/veradroid-mini/host/boot/stop.sh	2026-12-05 20:29:02.030931961 +0800
++++ /home/aaa/vd-mini/host-stage/host/boot/stop.sh	2026-12-06 11:21:34.576997427 +0800
+@@ -18,7 +18,7 @@
+ # 干净时也不卸下系统盘：common.sh 刚挂上，卸下来 veradroid.sh 马上又要再挂一次（再跑一次 e2fsck）。
+ # 完整停止以后 $W 里还留着的（PW4 模拟器 0.8.13 实测）：常驻的自动更新 / 测试看守和它们的 pid、上次的日志和画面状态、
+ # 设置的副本。下面的完整流程不碰它们（input.log 除外：它只是删掉一个日志，触摸前端下次启动时重写）。
+-STALE_KEEP="appprof.pkg auto-update.sh autoupdate.pid bat.logt bat.start bgnice boot.retry docs.before docs.missing gestures inject input.log poem shutw.log splash.cells splash.last splash.t0 splash.txt ss.pid stop-shutdown.sh submodel tester-watch.sh testwatch.pid tz.android uiderr.lines vdkaf.log"
++STALE_KEEP="appprof.pkg auto-update.sh autoupdate.pid bat.logt bat.start bgnice boot.retry docs.before docs.missing gestures inject input.log poem shutw.log splash.cells splash.last splash.t0 splash.txt ss.pid stop-shutdown.sh submodel tester-watch.sh testwatch.pid tz.android uiderr.lines vdkaf.log lifeline.fails lifeline.log lifeline.pid lifeline.sup.pid lifeline.try"
+ stale_clean() {
+     sc_p=$(cat "${VD_STOP_PIDF:-/tmp/veradroid-mini-stop.pid}" 2>/dev/null); [ -n "$sc_p" ] && kill -0 "$sc_p" 2>/dev/null && return 1
+     for sc_f in $(ls -A $W 2>/dev/null); do

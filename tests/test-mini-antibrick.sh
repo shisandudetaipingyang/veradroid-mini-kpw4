@@ -1,0 +1,403 @@
+#!/bin/sh
+# test-mini-antibrick.sh - offline POSIX sh unit tests for the Mini anti-brick
+# payload (safety.sh, lifeline.sh, vdctl and the shipped boot scripts).
+#
+# Usage: sh test-mini-antibrick.sh
+# No root, no Kindle, no Android needed: every path lives under a temp dir and
+# is passed through VD / SYSTEM_IMG / SYS / LIFELINE_RUN.  POSIX sh only.
+
+set -u
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || {
+    echo "test-mini-antibrick: ERROR: cannot locate the script directory" >&2
+    exit 1
+}
+HOST=$HERE/host-stage/host
+SAFETY_LIB=$HOST/boot/lib/safety.sh
+LIFELINE_LIB=$HOST/boot/lib/lifeline.sh
+
+TMPROOT=${TMPDIR:-/tmp}/vd-mini-antibrick.$$
+mkdir -p "$TMPROOT" || {
+    echo "test-mini-antibrick: ERROR: cannot create $TMPROOT" >&2
+    exit 1
+}
+cleanup() { rm -rf "$TMPROOT"; }
+trap cleanup 0
+trap 'cleanup; exit 130' 1 2 15
+
+PASS=0
+FAIL=0
+ok() {
+    PASS=$((PASS + 1))
+    echo "ok $PASS - $1"
+}
+notok() {
+    FAIL=$((FAIL + 1))
+    echo "not ok $FAIL - $1"
+}
+check_rc() { # check_rc <0|nonzero> <description>
+    if [ "$1" -eq 0 ]; then ok "$2"; else notok "$2"; fi
+}
+
+# ---------------------------------------------------------------------------
+# 1. sh -n on everything we ship (plus the pack/install/test tooling)
+# ---------------------------------------------------------------------------
+echo "# sh -n on shipped scripts"
+for f in \
+    "$HERE/pack-mini-v4-overlay.sh" \
+    "$HERE/install-overlay.sh" \
+    "$HERE/test-mini-antibrick.sh" \
+    "$HOST/bin/vdctl" \
+    "$HOST/bin/vdlifeline" \
+    "$HOST/bin/vd-charge-opt.sh" \
+    "$HOST/boot/veradroid.sh" \
+    "$HOST/boot/stop.sh" \
+    "$HOST/boot/lib/watchdog.sh" \
+    "$HOST/boot/lib/safety.sh" \
+    "$HOST/boot/lib/lifeline.sh" \
+    "$HOST/boot/lib/memory.sh" \
+    "$HOST/boot/lib/afterboot.sh" \
+    "$HOST/boot/lib/settings.sh"; do
+    _name=${f#"$HERE"/}
+    if [ ! -f "$f" ]; then
+        notok "sh -n $_name (missing)"
+    elif sh -n "$f" 2>"$TMPROOT/sh-n.err"; then
+        ok "sh -n $_name"
+    else
+        notok "sh -n $_name ($(tr '\n' ' ' <"$TMPROOT/sh-n.err"))"
+    fi
+done
+
+# Source safety.sh with a fresh VD so every test starts from a clean state.
+load_safety() {
+    VD=$1
+    unset SAFETY_DIR SAFE_FLAG FAIL_DB 2>/dev/null || true
+    . "$SAFETY_LIB"
+}
+
+# ---------------------------------------------------------------------------
+# 2. safety_preflight - missing image must refuse and count one failure
+# ---------------------------------------------------------------------------
+echo "# safety_preflight: missing system image"
+d=$TMPROOT/preflight-missing
+mkdir -p "$d" || notok "mkdir $d"
+load_safety "$d"
+SAFE_COOLDOWN=45
+SYSTEM_IMG=$d/no-such.img
+SYS=$d/no-sys
+if safety_preflight >/dev/null 2>&1; then
+    notok "missing image refused"
+else
+    ok "missing image refused"
+fi
+if [ -s "$d/boot-failures" ] && [ "$(cat "$d/boot-failures")" = 1 ]; then
+    ok "missing image recorded failure 1"
+else
+    notok "missing image recorded failure 1"
+fi
+
+# ---------------------------------------------------------------------------
+# 3. safety_preflight - safe-mode flag must refuse without counting
+# ---------------------------------------------------------------------------
+echo "# safety_preflight: safe-mode flag"
+d=$TMPROOT/preflight-safemode
+mkdir -p "$d" || notok "mkdir $d"
+: >"$d/safe-mode"
+load_safety "$d"
+SYSTEM_IMG=$d/sys.img
+SYS=$d/no-sys
+if safety_preflight >/dev/null 2>&1; then
+    notok "safe-mode refused"
+else
+    ok "safe-mode refused"
+fi
+if [ -e "$d/boot-failures" ]; then
+    notok "safe-mode did not add a failure"
+else
+    ok "safe-mode did not add a failure"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. safety_preflight - cooldown must refuse without counting
+# ---------------------------------------------------------------------------
+echo "# safety_preflight: cooldown"
+d=$TMPROOT/preflight-cooldown
+mkdir -p "$d" || notok "mkdir $d"
+date +%s >"$d/boot-fail-ts"
+load_safety "$d"
+SAFE_COOLDOWN=45
+SYSTEM_IMG=$d/sys.img
+SYS=$d/no-sys
+if safety_preflight >/dev/null 2>&1; then
+    notok "cooldown refused"
+else
+    ok "cooldown refused"
+fi
+if [ -e "$d/boot-failures" ]; then
+    notok "cooldown did not add a failure"
+else
+    ok "cooldown did not add a failure"
+fi
+
+# ---------------------------------------------------------------------------
+# 5. safety_preflight - a present image lets boot proceed
+# ---------------------------------------------------------------------------
+echo "# safety_preflight: healthy image"
+d=$TMPROOT/preflight-ok
+mkdir -p "$d" || notok "mkdir $d"
+printf 'image\n' >"$d/sys.img"
+load_safety "$d"
+SYSTEM_IMG=$d/sys.img
+SYS=$d/no-sys
+if safety_preflight >/dev/null 2>&1; then
+    ok "healthy image allowed"
+else
+    notok "healthy image allowed"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. safety_fail - 2 consecutive failures enter safe mode
+# ---------------------------------------------------------------------------
+echo "# safety_fail: 2 failures -> safe mode"
+d=$TMPROOT/safety-fail
+mkdir -p "$d" || notok "mkdir $d"
+load_safety "$d"
+safety_fail "first" >/dev/null 2>&1
+if [ -e "$d/safe-mode" ]; then
+    notok "safe mode absent after 1 failure"
+else
+    ok "safe mode absent after 1 failure"
+fi
+safety_fail "second" >/dev/null 2>&1
+if [ -e "$d/safe-mode" ]; then
+    ok "safe mode entered after 2 failures"
+else
+    notok "safe mode entered after 2 failures"
+fi
+if [ "$(cat "$d/boot-failures" 2>/dev/null)" = 2 ]; then
+    ok "failure counter is 2"
+else
+    notok "failure counter is 2"
+fi
+
+# ---------------------------------------------------------------------------
+# 7. vdctl rescue - clears safe mode / counter / timestamp
+# ---------------------------------------------------------------------------
+echo "# vdctl rescue"
+d=$TMPROOT/vdctl-rescue
+mkdir -p "$d/boot" || notok "mkdir $d/boot"
+: >"$d/safe-mode"
+printf '2\n' >"$d/boot-failures"
+date +%s >"$d/boot-fail-ts"
+if VD=$d sh "$HOST/bin/vdctl" rescue >"$TMPROOT/vdctl.out" 2>&1; then
+    ok "vdctl rescue exits 0"
+else
+    notok "vdctl rescue exits 0"
+fi
+if grep -q '清除' "$TMPROOT/vdctl.out"; then
+    ok "vdctl rescue reports the reset"
+else
+    notok "vdctl rescue reports the reset"
+fi
+if [ ! -e "$d/safe-mode" ] && [ ! -e "$d/boot-failures" ] && [ ! -e "$d/boot-fail-ts" ]; then
+    ok "vdctl rescue removed state files"
+else
+    notok "vdctl rescue removed state files"
+fi
+
+# ---------------------------------------------------------------------------
+# 8. safety_ok - a completed boot clears counter, timestamp and safe mode
+# ---------------------------------------------------------------------------
+echo "# safety_ok"
+d=$TMPROOT/safety-ok
+mkdir -p "$d" || notok "mkdir $d"
+load_safety "$d"
+printf '2\n' >"$d/boot-failures"
+date +%s >"$d/boot-fail-ts"
+: >"$d/safe-mode"
+if safety_ok >/dev/null 2>&1; then
+    ok "safety_ok exits 0"
+else
+    notok "safety_ok exits 0"
+fi
+if [ ! -e "$d/boot-failures" ] && [ ! -e "$d/boot-fail-ts" ] && [ ! -e "$d/safe-mode" ]; then
+    ok "safety_ok cleared all state"
+else
+    notok "safety_ok cleared all state"
+fi
+if safety_ok >/dev/null 2>&1; then
+    ok "safety_ok is a no-op when clean"
+else
+    notok "safety_ok is a no-op when clean"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. safety_backup / safety_rollback - archive and restore host state
+# ---------------------------------------------------------------------------
+echo "# safety_backup / safety_rollback"
+d=$TMPROOT/safety-backup
+mkdir -p "$d/boot" || notok "mkdir $d/boot"
+printf 'original\n' >"$d/boot/keep.txt"
+printf 'v1\n' >"$d/version"
+load_safety "$d"
+safety_backup test >/dev/null 2>&1
+_arch=$(ls -1 "$d"/backup/host-test-*.tar.gz 2>/dev/null | head -n 1)
+if [ -n "$_arch" ] && [ -s "$_arch" ]; then
+    ok "safety_backup created an archive"
+else
+    notok "safety_backup created an archive"
+fi
+printf 'changed\n' >"$d/boot/keep.txt"
+printf 'v2\n' >"$d/version"
+if safety_rollback "$_arch" >/dev/null 2>&1; then
+    ok "safety_rollback exits 0"
+else
+    notok "safety_rollback exits 0"
+fi
+if [ "$(cat "$d/boot/keep.txt" 2>/dev/null)" = original ]; then
+    ok "safety_rollback restored boot/keep.txt"
+else
+    notok "safety_rollback restored boot/keep.txt"
+fi
+if [ "$(cat "$d/version" 2>/dev/null)" = v1 ]; then
+    ok "safety_rollback restored version"
+else
+    notok "safety_rollback restored version"
+fi
+
+# ---------------------------------------------------------------------------
+# 10. lifeline_keys - CRLF / BOM stripping and invalid-key filtering
+# ---------------------------------------------------------------------------
+echo "# lifeline_keys"
+d=$TMPROOT/lifeline-keys
+mkdir -p "$d/ssh" "$d/run" || notok "mkdir lifeline-keys"
+kf=$d/ssh/my-public-keys.txt
+# 68 base64 characters, starts with AAAA, so it matches the allowed pattern.
+_b64=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/
+_key=AAAA$_b64
+{
+    # BOM + CRLF on the first valid key (both must be stripped)
+    printf '\357\273\277ssh-ed25519 %s\r\n' "$_key"
+    # CRLF-only second valid key
+    printf 'ssh-rsa %s\r\n' "$_key"
+    # invalid key type
+    printf 'ssh-dss %s\n' "$_key"
+    # too-short base64 blob
+    printf 'ssh-ed25519 AAAAabc\n'
+    # invalid base64 characters
+    printf 'ssh-ed25519 AAAA!!!!\n'
+    # third valid key type, LF only
+    printf 'ecdsa-sha2-nistp256 %s\n' "$_key"
+} >"$kf"
+VD=$d
+LIFELINE_RUN=$d/run
+unset LIFELINE_DIR 2>/dev/null || true
+. "$LIFELINE_LIB"
+_n=$(lifeline_keys)
+_rc=$?
+if [ "$_rc" -eq 0 ]; then
+    ok "lifeline_keys exits 0"
+else
+    notok "lifeline_keys exits 0"
+fi
+if [ "$_n" = 3 ]; then
+    ok "lifeline_keys kept 3 valid keys"
+else
+    notok "lifeline_keys kept 3 valid keys (got $_n)"
+fi
+_auth=$d/run/authorized_keys
+_ln=$(wc -l <"$_auth" 2>/dev/null | tr -d ' ')
+if [ "$_ln" = 3 ]; then
+    ok "authorized_keys has 3 lines"
+else
+    notok "authorized_keys has 3 lines (got ${_ln:-none})"
+fi
+if head -n 1 "$_auth" 2>/dev/null | grep -q '^ssh-'; then
+    ok "BOM stripped from the first line"
+else
+    notok "BOM stripped from the first line"
+fi
+_cr=$(printf '\r')
+if grep -q "$_cr" "$_auth" 2>/dev/null; then
+    notok "CR stripped from authorized_keys"
+else
+    ok "CR stripped from authorized_keys"
+fi
+
+# ---------------------------------------------------------------------------
+# 11. lifeline_port_open - parse /proc/net/tcp-style listings
+# ---------------------------------------------------------------------------
+echo "# lifeline_port_open"
+d=$TMPROOT/lifeline-port
+mkdir -p "$d" || notok "mkdir lifeline-port"
+VD=$d
+LIFELINE_RUN=$d/run
+unset LIFELINE_DIR 2>/dev/null || true
+. "$LIFELINE_LIB"
+# 2222 = 08AE; a listening listener and a non-listening entry on the same port.
+_tcp=$d/tcp
+{
+    printf '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+    printf '   0: 0100007F:08AE 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12345\n'
+    printf '   1: 0100007F:08AE 00000000:0000 01 00000000:00000000 00:00000000 00000000     0        0 12346\n'
+} >"$_tcp"
+if lifeline_port_open "$_tcp" 2222; then
+    ok "listening port 2222 detected"
+else
+    notok "listening port 2222 detected"
+fi
+if lifeline_port_open "$_tcp" 2223; then
+    notok "closed port 2223 not reported open"
+else
+    ok "closed port 2223 not reported open"
+fi
+_tcp2=$d/tcp-nonlisten
+{
+    printf '  sl  local_address rem_address   st\n'
+    printf '   0: 0100007F:08AE 00000000:0000 01 00000000:00000000\n'
+} >"$_tcp2"
+if lifeline_port_open "$_tcp2" 2222; then
+    notok "non-LISTEN state ignored"
+else
+    ok "non-LISTEN state ignored"
+fi
+if lifeline_port_open "$d/no-such-file" 2222; then
+    notok "missing file reports closed"
+else
+    ok "missing file reports closed"
+fi
+
+# ---------------------------------------------------------------------------
+# summary
+# ---------------------------------------------------------------------------
+
+# ---- v4.4 regression checks ----
+_V44_HS="$HERE/host-stage/host/boot"
+_V44_HB="$HERE/host-stage/host/bin"
+if grep -q 'renice -n -5 -p "\$_sap_id"' "$_V44_HS/lib/memory.sh"; then
+    notok "v4.4: no relative renice -n -5 in single_app_protect"
+else
+    ok "v4.4: no relative renice -n -5 in single_app_protect"
+fi
+grep -q 'HEAP_START:-24m' "$_V44_HS/lib/memory.sh" && ok "v4.4: 512MB HEAP_START=24m" || notok "v4.4: 512MB HEAP_START=24m"
+grep -q 'JIT_MAXSIZE:-8m' "$_V44_HS/lib/memory.sh" && ok "v4.4: 512MB JIT_MAXSIZE=8m" || notok "v4.4: 512MB JIT_MAXSIZE=8m"
+grep -q '_sq_mt' "$_V44_HS/lib/memory.sh" && ok "v4.4: vdsqueeze 512MB gate" || notok "v4.4: vdsqueeze 512MB gate"
+grep -q 'pruned bloated bugly_db_' "$_V44_HS/lib/afterboot.sh" && ok "v4.4: bugly_db prune in afterboot" || notok "v4.4: bugly_db prune in afterboot"
+grep -q '\$VD/bin/dropbearkey' "$_V44_HS/lib/lifeline.sh" && ok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey" || notok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey"
+grep -q '^READAHEAD_KB=64$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=64" || notok "v4.4: READAHEAD_KB=64"
+grep -q '^LOOP_READAHEAD_KB=32$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=32" || notok "v4.4: LOOP_READAHEAD_KB=32"
+[ -x "$_V44_HB/dropbear" ] && [ -x "$_V44_HB/dropbearkey" ] && ok "v4.4: kindlehf dropbear+dropbearkey present" || notok "v4.4: kindlehf dropbear+dropbearkey present"
+readelf -Ws "$HERE/v4-stage/libvdshim.so" 2>/dev/null | grep -q ' FUNC .* setpriority$' && ok "v4.4: libvdshim exports setpriority clamp" || notok "v4.4: libvdshim exports setpriority clamp"
+
+
+# ---- v4.5 regression checks ----
+grep -q 'LIFELINE_RUN/dropbear' "$_V44_HS/lib/lifeline.sh" && ok "v4.5: dropbear copied to tmpfs before exec (no USB lock)" || notok "v4.5: dropbear copied to tmpfs before exec (no USB lock)"
+grep -q 'SINGLE_APP}:seg' "$_V44_HS/lib/memory.sh" && ok "v4.5: single_app_protect covers :seg" || notok "v4.5: single_app_protect covers :seg"
+grep -q 'keep VeraIME warm on 512MB' "$_V44_HS/lib/afterboot.sh" && ok "v4.5: VeraIME kept warm on 512MB" || notok "v4.5: VeraIME kept warm on 512MB"
+grep -q 'for lrs_t in 30 60 120 180' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: earlier LMK re-tune 30/60/120/180s" || notok "v4.5: earlier LMK re-tune 30/60/120/180s"
+grep -q 'single_app_protect 2>/dev/null' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: watchdog continuously protects WeRead+:seg" || notok "v4.5: watchdog continuously protects WeRead+:seg"
+grep -q '^G_EDGE_SENS=0$' "$_V44_HS/mini-config.conf" && ok "v4.5: narrow edge strip G_EDGE_SENS=0" || notok "v4.5: narrow edge strip G_EDGE_SENS=0"
+grep -q '^com\.tencent\.weread\.eink KFB_SMOOTH=5;KFB_FLASH=8;KFB_DARKEN=1;KFB_CONTRAST=1\.5;' "$_V44_HS/appprofiles.conf" && ok "v4.5: WeRead fast dark DU4 profile" || notok "v4.5: WeRead fast dark DU4 profile"
+
+echo "# passed $PASS, failed $FAIL"
+[ "$FAIL" -eq 0 ]

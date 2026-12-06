@@ -1,0 +1,51 @@
+#!/bin/sh
+# Mini vdlifeline：独立启停常开管理端口，不依赖 common.sh（救砖用途）。
+# 用法：vdlifeline start | stop | status | sup
+
+VD=${VD:-/mnt/base-us/veradroid-mini}
+[ -d "$VD/boot" ] || VD=/var/local/veradroid-mini
+W=/dev/shm/veradroid-mini
+X=$W/kfb
+SYS=/mnt/base-us/system/veradroid-mini
+[ -d "$SYS" ] || SYS=/var/local/veradroid-mini-system
+LOG=$SYS/veradroid.log
+t() { echo "[$(date +%H:%M:%S)] $*" >>"$LOG" 2>/dev/null || true; }
+guard_now() { awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0; }
+alive() { _a=$(cat "$1" 2>/dev/null); [ -n "$_a" ] && kill -0 "$_a" 2>/dev/null; }
+[ -f "$VD/boot/lib/lifeline.sh" ] || { t "vdlifeline: $VD/boot/lib/lifeline.sh missing"; exit 1; }
+. "$VD/boot/lib/lifeline.sh"
+
+SELF=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
+case "${1:-status}" in
+start)
+    mkdir -p "$W" 2>/dev/null || true
+    if [ "$(lifeline_setting)" != 1 ]; then
+        t "vdlifeline: LIFELINE is not 1 in settings, nothing to start"
+        exit 1
+    fi
+    lifeline_dropbear >/dev/null 2>&1 || {
+        t "vdlifeline: no dropbear on this device"
+        echo "no dropbear on this device"
+        exit 1
+    }
+    LIFELINE=1
+    if ! alive "$W/lifeline.sup.pid"; then
+        ( exec sh "$SELF" sup ) </dev/null >/dev/null 2>&1 &
+        echo $! > "$W/lifeline.sup.pid"
+    fi
+    lifeline_start && echo "on" || { echo "start failed (see $LIFELINE_LOG)"; exit 1; } ;;
+stop)
+    p=$(cat "$W/lifeline.sup.pid" 2>/dev/null)
+    case "$p" in ''|*[!0-9]*) ;; *) kill "$p" 2>/dev/null ;; esac
+    rm -f "$W/lifeline.sup.pid"
+    LIFELINE=1 lifeline_stop
+    echo "off" ;;
+sup)
+    LIFELINE=1
+    lifeline_supervisor ;;
+status)
+    LIFELINE=1
+    if lifeline_alive; then echo "on (port $LIFELINE_PORT)"; else echo "off"; fi ;;
+*)
+    echo "用法：vdlifeline start|stop|status|sup" >&2; exit 1 ;;
+esac

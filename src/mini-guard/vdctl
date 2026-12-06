@@ -1,0 +1,93 @@
+#!/bin/sh
+# Mini vdctl：从 SSH 控制 VeraDroid Mini 的防变砖总开关（不依赖 Android 容器）。
+# 用法：vdctl status | stop | restart | rescue | rollback | on | off | port | log [行数]
+
+VD=${VD:-/mnt/base-us/veradroid-mini}
+[ -d "$VD/boot" ] || VD=/var/local/veradroid-mini
+W=/dev/shm/veradroid-mini
+X=$W/kfb
+SYS=/mnt/base-us/system/veradroid-mini
+[ -d "$SYS" ] || SYS=/var/local/veradroid-mini-system
+
+up() { cat /proc/uptime 2>/dev/null | cut -d' ' -f1; }
+pidof_container() { cat "$W/pid" 2>/dev/null; }
+
+v_android() {
+    p=$(pidof_container)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        s=$(sed -n 's/^State:[[:space:]]*\([A-Z]\).*/\1/p' "/proc/$p/status" 2>/dev/null)
+        echo "Android：运行中（pid $p，状态 ${s:-?}，$(awk -v a="$(up)" -v b="$(awk '{ print int($22 / 100) }' "/proc/$p/stat" 2>/dev/null)" 'BEGIN { printf "%d 秒", a - b }' 2>/dev/null)）"
+    else
+        echo "Android：没在跑"
+    fi
+    [ -f "$W/frozen" ] && echo "（已冻结：返回 Kindle 但仍占着内存）"
+    [ -f "$W/stopping" ] && echo "（正在停止）"
+    [ -f "$W/booted" ] || echo "（还没走到“开机完成”）"
+}
+
+v_state() {
+    echo "VeraDroid Mini：$(cat "$SYS/version" "$VD/version" 2>/dev/null | head -n 1 || echo '未知版本')"
+    echo "模式：$(cat "$W/mode" 2>/dev/null || echo '-')   机型：$(cat "$SYS/model" "$VD/model" 2>/dev/null | head -n 1 || echo '-')"
+    v_android
+    [ -f "$VD/safe-mode" ] && echo "!! 安全模式：$(cat "$VD/boot-failures" 2>/dev/null || echo 0) 次连续失败，执行 vdctl rescue 或删 veradroid-mini/safe-mode 恢复"
+    [ -f "$VD/boot-failures" ] && echo "连续失败次数：$(cat "$VD/boot-failures")"
+}
+
+v_port() {
+    lp=$(grep '^LIFELINE_PORT=' "$VD/settings.test" 2>/dev/null | tail -1 | cut -d= -f2)
+    lp=${lp:-2222}
+    lp_on=$(grep '^LIFELINE=' "$VD/settings.test" 2>/dev/null | tail -1 | cut -d= -f2)
+    echo "常开端口：${lp_on:-0}（0 关 / 1 开），端口 $lp"
+    for i in wlan0 usb0; do
+        [ -d "/sys/class/net/$i" ] || continue
+        echo "  $i：$(ifconfig "$i" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)"
+    done
+    p=$(cat "$W/lifeline.pid" 2>/dev/null)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo "  正在监听：是（pid $p）"; else echo "  正在监听：否"; fi
+}
+
+setopt() {
+    f=$VD/settings.test
+    [ -f "$f" ] || : >"$f"
+    if grep -q "^$1=" "$f"; then sed -i "s|^$1=.*|$1=$2|" "$f"; else echo "$1=$2" >>"$f"; fi
+    sync
+}
+
+case "${1:-status}" in
+status)
+    v_state; echo; v_port ;;
+stop)
+    p=$(pidof_container)
+    if [ -z "$p" ]; then echo "Android 没在跑，没什么可停的"; exit 0; fi
+    if [ -d "$X/ctl" ]; then touch "$X/ctl/exit"; echo "已请求返回 Kindle（几秒到一分钟）"
+    elif [ -f "$VD/boot/stop.sh" ]; then echo "控制通道不在，直接跑 stop.sh"; sh "$VD/boot/stop.sh"
+    else echo "!! 找不到控制通道，也没有 stop.sh" >&2; exit 1; fi ;;
+restart)
+    if [ -d "$X/ctl" ] && [ -n "$(pidof_container)" ]; then touch "$X/ctl/restart"; echo "已请求重启 Android"
+    else echo "Android 没在跑；请从书库启动 VeraDroid Mini" >&2; exit 1; fi ;;
+rescue)
+    n=$(cat "$VD/boot-failures" 2>/dev/null | tr -dc '0-9')
+    rm -f "$VD/safe-mode" "$VD/boot-failures" "$VD/boot-fail-ts" 2>/dev/null
+    echo "已清除失败计数（原来 ${n:-0}）和安全模式标记。可以重新启动 VeraDroid Mini。" ;;
+rollback)
+    [ -f "$VD/boot/lib/safety.sh" ] || { echo "!! 找不到 $VD/boot/lib/safety.sh" >&2; exit 1; }
+    . "$VD/boot/lib/safety.sh"
+    safety_rollback "${2:-}" ;;
+on)
+    setopt LIFELINE 1
+    if [ -x "$VD/bin/vdlifeline" ]; then
+        sh "$VD/bin/vdlifeline" start || echo "（已写进设置；这次没起来，下次启动 VeraDroid Mini 时会再试）"
+    else echo "（vdlifeline 不在，已写进设置：下次启动生效）"; fi
+    v_port ;;
+off)
+    setopt LIFELINE 0
+    [ -x "$VD/bin/vdlifeline" ] && sh "$VD/bin/vdlifeline" stop >/dev/null 2>&1
+    echo "常开端口已关（你这条 SSH 如果是走这个端口进来的，马上会断）" ;;
+log)
+    n=${2:-40}; case "$n" in ''|*[!0-9]*) n=40 ;; esac
+    tail -n "$n" "$SYS/veradroid.log" 2>/dev/null || echo "（没有日志）" ;;
+port)
+    v_port ;;
+*)
+    echo "用法：vdctl status | stop | restart | rescue | rollback | on | off | port | log [行数]" >&2; exit 1 ;;
+esac

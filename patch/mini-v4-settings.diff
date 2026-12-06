@@ -1,0 +1,59 @@
+--- /home/aaa/veradroid-mini/host/boot/lib/settings.sh	2026-12-05 20:29:02.028931945 +0800
++++ /home/aaa/vd-mini/host-stage/host/boot/lib/settings.sh	2026-12-05 22:01:06.790618456 +0800
+@@ -38,9 +38,10 @@
+                            # 字边缘的灰阶留着（lightf_pass，docs/text-sharpness.md）
+     KFB_DARKEN=0           # 显示：深色加深 1 = 没被滤成白的部分再压深一档（浅灰字变黑）；和对比度合起来的指数最多 2.5，不把字边缘的灰阶压没
+     KFB_SETTLE=40          # 显示：滑动 / 动画时合并中间帧，静止这么多毫秒后才刷（0 = 每帧都刷）
+-    KFB_MODE=0             # 显示：刷新方式 0 均衡 1 灰度最准 2 最快
++    KFB_MODE=0             # 显示：刷新方式 0 均衡 1 灰度最准 2 最快 4 DU4 快刷（SET mode 0..4）
+     KFB_HOLD=70            # 显示：小于屏幕 3% 的首个变化（按钮高亮）暂缓这么多毫秒，和随后的整页变化合成一次刷新（0 = 不暂缓）
+-    KFB_SMOOTH=2           # 显示：统一刷新模式（0 自定义 / 1 快速 / 2 均衡 / 3 高清 / 4 极速 A2），经 smooth_apply 映射为 legacy 的 KFB_MODE / KFB_HOLD / KFB_SETTLE / KFB_SCROLLWFM
++    KFB_SMOOTH=2           # 显示：统一刷新模式（0 自定义 / 1 快速 / 2 均衡 / 3 高清 / 4 极速 A2 / 5 DU4 快刷），经 smooth_apply 映射为 legacy 的 KFB_MODE / KFB_HOLD / KFB_SETTLE / KFB_SCROLLWFM
++    KFB_PWRDOWN=1500       # 显示：阅读态（微信读书 / SINGLE_APP 在前台）EPDC 断电延迟 ms（0 = 每次刷完立刻断电，最大 5000）；减少连续翻页的 EPDC 上电等待
+     KFB_NEWWIN=0           # 显示：1 = 换了前台应用后，新应用的第一屏整屏闪刷一次（GC16）
+     KFB_ANIM_MODE=0        # 显示：翻页动画 0 关 1 跟随手势 2 左 3 右 4 上 5 下
+     KFB_ANIM_DIR=2         # 动画方向：0 下 1 上 2 左 3 右（翻下一页通常用左）
+@@ -295,7 +296,7 @@
+     if ! single_app_active && [ ! -e /proc/self/ns/pid ] && [ "$RETURN_MODE" != off ]; then RETURN_MODE=off; RETURN_MODE_FORCED=hostns; fi
+ }
+ 
+-# 统一 4 档刷新模式（KFB_SMOOTH）映射到 legacy 显示桥参数（0 = 自定义，保持用户手动项）
++# 统一 5 档刷新模式（KFB_SMOOTH）映射到 legacy 显示桥参数（0 = 自定义，保持用户手动项）
+ # smooth_apply 会改的键（settings_load 用它们在应用有自己的档位时退回展开前的原值）
+ SMOOTH_KEYS="KFB_PACE KFB_HOLD KFB_CLEAN KFB_REAGL_MIN KFB_MODE KFB_SETTLE KFB_SCROLLWFM KFB_SCROLLDU KFB_SCROLLDELAY KFB_GCN"
+ smooth_apply() {
+@@ -305,6 +306,7 @@
+            [ "${MODEL_SUB:-}" = pw4 ] && KFB_SETTLE=50 ;;
+         3) KFB_MODE=1; KFB_HOLD=0;  KFB_SETTLE=40; KFB_SCROLLWFM=0 ;;
+         4) KFB_MODE=2; KFB_HOLD=0;  KFB_SETTLE=20; KFB_SCROLLWFM=1 ;;
++        5) KFB_MODE=4; KFB_HOLD=0;  KFB_SETTLE=20; KFB_SCROLLWFM=0 ;;   # DU4 快刷：大块走 4 级灰 DU4，小块仍走 DU；滚动手势不让 A2 抢走
+         *) KFB_SMOOTH=0 ;;
+     esac
+ }
+@@ -490,8 +492,26 @@
+ 
+ # 触摸滚动的几条（显示桥 SCROLLDELAY / SCROLLSTYLE / SCROLLWFM 等，docs/legacy-perf.md）。appprof.sh 切换应用时也发
+ # （那份文件三个宿主相同：它看到 epd_scroll_lines 才发）。display/epd.c SCROLLWFM 只认 0/1，兼容旧设置里的 a2/du。
++# 阅读态 PWRDOWN：显示桥每次刷完保持面板供电 KFB_PWRDOWN 毫秒（MXCFB_SET_PWRDOWN_DELAY，0 = 每次刷完立刻断电）。
++# container.sh 启动 epd 时没有传 --pwrdown，所以这里走 FIFO 的 PWRDOWN <ms>；显示桥退出时会自己恢复驱动原值。
++# 放在 epd_scroll_lines 里：切换前台应用（appprof_send）和改设置（settings_apply/epd_send_scroll）都会发这一批。
++# appprof.pkg 还没写（刚启动、WeRead 直接拉起）时按单应用模式算阅读态，否则退回桌面时只会在切应用那一批里改回 0。
++epd_pwrdown_lines() {
++    _pd=${KFB_PWRDOWN:-1500}
++    case "$_pd" in ''|*[!0-9]*) _pd=1500 ;; esac
++    [ "${#_pd}" -gt 4 ] || [ "$_pd" -gt 5000 ] && _pd=5000
++    _pk=$(cat "$W/appprof.pkg" 2>/dev/null)
++    case "$_pk" in
++        home) _pd=0 ;;
++        '') single_app_active || _pd=0 ;;
++        com.tencent.weread.eink|"${SINGLE_APP:-}") ;;
++        *) _pd=0 ;;
++    esac
++    echo "PWRDOWN $_pd"
++}
+ epd_scroll_lines() {
+     case "${KFB_SCROLLWFM:-0}" in 1|a2) _sw=1 ;; *) _sw=0 ;; esac
++    epd_pwrdown_lines
+     echo "SCROLLDELAY ${KFB_SCROLLDELAY:-500}"; echo "SCROLLSTYLE ${KFB_SCROLLSTYLE:-1}"; echo "SCROLLWFM $_sw"
+     echo "MONO ${KFB_MONO:-0}"; echo "MAXDEFER ${KFB_MAXDEFER:-1200}"; echo "FLIPINPUT ${KFB_FLIPINPUT:-2000}"
+ }
