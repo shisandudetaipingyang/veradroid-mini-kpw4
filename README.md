@@ -63,7 +63,7 @@
 
 ## 特别致谢
 
-- **特别特别特别致谢 [AJie]**（上游 VeraDroid 作者）——感谢 AJie 打造的 [VeraDroid](https://veradroid.wenjin.jp/mini) 底座架构、显示桥、输入前端与持续指导，让 Kindle PaperWhite 4 这类单核 490 MB 老设备也能流畅运行精简 Android 阅读环境！本仓库全部优化层均建立在 AJie 的上游工作之上，旨在协助上游打磨 KPW4 单核低内存体验。
+- **特别特别特别致谢 [AJie (@xyc0677)](https://github.com/xyc0677)**（上游 [VeraDroid](https://github.com/xyc0677/veradroid) / [VeraDroid Mini](https://github.com/xyc0677/veradroid-mini) 作者）——感谢 AJie 打造的 [VeraDroid](https://veradroid.wenjin.jp/mini) 底座架构、显示桥、输入前端与持续指导，让 Kindle PaperWhite 4 这类单核 490 MB 老设备也能流畅运行精简 Android 阅读环境！本仓库全部优化层均建立在 AJie 的上游工作之上，旨在协助上游打磨 KPW4 单核低内存体验。
 
 ---
 
