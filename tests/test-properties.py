@@ -180,6 +180,8 @@ def test_historical_bug_invariants():
     prop("KFB_ADAPTIVE=0" in st and "epd_send ADAPTIVE" in st, "P10 (v4.6 bug): KFB_ADAPTIVE=0 default + FIFO dispatch")
     prop("setpriority" in shim and "vdshim_v4.c" in bsh, "P11 (v4.4/v4.6 bug): authoritative vdshim_v4.c + setpriority clamp")
     prop("fadvise" not in shim or "WILLNEED" not in shim, "P12 (v4.1 bug): no whole-font fadvise WILLNEED eMMC stall")
+    prop("_sup_budget_ok epd" in wd and "_sup_budget_ok input" in wd, "P13 (v4.8 zero-freeze): sliding-window display & touch supervision")
+    prop("net_guard_tick()" in wd and "power_save off" in wd, "P14 (v4.8 net-stability): self-healing net_guard_tick disables power_save & heals hostnet/DNS")
 
 
 if __name__ == "__main__":

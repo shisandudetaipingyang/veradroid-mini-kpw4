@@ -46,9 +46,6 @@ notok() {
     FAIL=$((FAIL + 1))
     echo "not ok $FAIL - $1"
 }
-check_rc() { # check_rc <0|nonzero> <description>
-    if [ "$1" -eq 0 ]; then ok "$2"; else notok "$2"; fi
-}
 
 # ---------------------------------------------------------------------------
 # 1. sh -n on everything we ship (plus the pack/install/test tooling)
@@ -420,6 +417,8 @@ else
 fi
 awk '/dns_apply/{d=NR} /single_app_boot \|\| true/{s=NR} END{exit !(d>0 && s>0 && d<s)}' "$_V44_HS/lib/afterboot.sh" && ok "v4.6: dns_apply runs before single_app_boot" || notok "v4.6: dns_apply runs before single_app_boot"
 grep -q 'SRC=\${1:-\$HERE/vdshim_v4.c}' "$REPO/src/vdshim/build-vdshim.sh" && ok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c" || notok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c"
+grep -q '_sup_budget_ok epd' "$_V44_HS/lib/watchdog.sh" && ok "v4.8: zero-freeze sliding-window epd supervision" || notok "v4.8: zero-freeze sliding-window epd supervision"
+grep -q 'net_guard_tick()' "$_V44_HS/lib/watchdog.sh" && ok "v4.8: self-healing net_guard_tick present" || notok "v4.8: self-healing net_guard_tick present"
 
 echo "# passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

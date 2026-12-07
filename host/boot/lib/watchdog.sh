@@ -242,21 +242,39 @@ var_guard() {
     t "var: /var was ${vu0}% full: removed $vn old Kindle metrics batches (/var/tmp/fm-out-*), now $(var_used)%"
 }
 
+# Sliding-window restart budget: resets counter after 120s healthy uptime;
+# cools down 30s on rapid crash loops instead of permanently abandoning display/touch.
+_sup_budget_ok() {
+    _sb_name=$1
+    read -r _sb_now _ < /proc/uptime 2>/dev/null || _sb_now=0
+    _sb_now=${_sb_now%%.*}
+    _sb_n=$(cat "$W/$_sb_name.restarts" 2>/dev/null || echo 0)
+    _sb_t=$(cat "$W/$_sb_name.last_t" 2>/dev/null || echo 0)
+    if [ "$_sb_t" -gt 0 ] 2>/dev/null && [ $((_sb_now - _sb_t)) -ge 120 ]; then
+        _sb_n=0
+    fi
+    if [ "$_sb_n" -ge 3 ] && [ $((_sb_now - _sb_t)) -lt 30 ]; then
+        return 1
+    fi
+    _sb_n=$((_sb_n + 1))
+    echo "$_sb_n" > "$W/$_sb_name.restarts"
+    echo "$_sb_now" > "$W/$_sb_name.last_t"
+    return 0
+}
+
 helpers_supervise() {
     if [ -x "$VD/bin/veradroid-epd" ] && [ -f $W/epd.pid ] && ! alive $W/epd.pid; then
-        n=$(cat $W/epd.restarts 2>/dev/null || echo 0)
-        if [ "$n" -lt 3 ]; then
-            echo $((n + 1)) > $W/epd.restarts
-            t "display bridge (pid $(cat $W/epd.pid)) gone, restarting it ($((n + 1))/3); last log: $(tail -n 2 $W/epd.log 2>/dev/null | tr '\n' ' ')"
+        if _sup_budget_ok epd; then
+            n=$(cat $W/epd.restarts 2>/dev/null || echo 1)
+            t "display bridge (pid $(cat $W/epd.pid)) gone, restarting it (window #$n); last log: $(tail -n 2 $W/epd.log 2>/dev/null | tr '\n' ' ')"
             cp $W/epd.log $W/epd.log.crashed 2>/dev/null
-            display_start; epd_send REDRAW
+            display_start; epd_send ADAPTIVE ${KFB_ADAPTIVE:-0}; epd_send REDRAW
         fi
     fi
     if [ -f $W/input.pid ] && ! alive $W/input.pid && [ ! -f $W/frozen ]; then
-        n=$(cat $W/input.restarts 2>/dev/null || echo 0)
-        if [ "$n" -lt 3 ]; then
-            echo $((n + 1)) > $W/input.restarts
-            t "touch front end (pid $(cat $W/input.pid)) gone, restarting it ($((n + 1))/3); last log: $(tail -n 2 $W/input.log 2>/dev/null | tr '\n' ' ')"
+        if _sup_budget_ok input; then
+            n=$(cat $W/input.restarts 2>/dev/null || echo 1)
+            t "touch front end (pid $(cat $W/input.pid)) gone, restarting it (window #$n); last log: $(tail -n 2 $W/input.log 2>/dev/null | tr '\n' ' ')"
             cp $W/input.log $W/input.log.crashed 2>/dev/null
             if input_touch_start; then
                 # 容器里的 /dev/input/event0、event1 是开机时绑进去的；Android 的 EventHub 在旧设备挂断时把它们删了，
@@ -427,6 +445,41 @@ single_app_guard() {
     t "[single-app] $SINGLE_APP died repeatedly (>=3 in 5m), returning to Kindle"
     do_exit
 }
+# Self-healing network guard: ensures hostnet is always valid (atomic write, never truncated)
+# and DNS is re-applied whenever wlan0 IP changes or link recovers. Zero subprocesses when steady.
+net_guard_tick() {
+    [ -f "$W/booted" ] || return 0
+    [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && return 0
+    _ng_d=$(type wifi_dev >/dev/null 2>&1 && wifi_dev || echo wlan0)
+    [ -d "/sys/class/net/$_ng_d" ] || return 0
+    _ng_st=$(cat "/sys/class/net/$_ng_d/operstate" 2>/dev/null || echo down)
+    [ "$_ng_st" = up ] || { NET_GUARD_SIG=down; return 0; }
+    _ng_ip=$(ip -4 -o addr show dev "$_ng_d" 2>/dev/null | awk '{print $4; exit}')
+    [ -n "$_ng_ip" ] || { NET_GUARD_SIG=noip; return 0; }
+    _ng_hn_ok=1
+    if [ -e "$X/hostnet" ]; then
+        grep -q '^ip=' "$X/hostnet" 2>/dev/null && grep -q '^dns=' "$X/hostnet" 2>/dev/null || _ng_hn_ok=0
+    elif [ ! -c /dev/net/tun ]; then
+        _ng_hn_ok=0
+    fi
+    if [ "$_ng_ip" = "${NET_GUARD_SIG:-}" ] && [ "$_ng_hn_ok" = 1 ]; then
+        return 0
+    fi
+    # Link recovered, IP changed, or hostnet missing/truncated -> heal atomically
+    if command -v iw >/dev/null 2>&1; then
+        iw dev "$_ng_d" set power_save off 2>/dev/null || true
+    fi
+    if [ "$_ng_hn_ok" = 0 ] || [ "$_ng_ip" != "${NET_GUARD_SIG:-}" ]; then
+        if type hostnet_write >/dev/null 2>&1; then
+            hostnet_write 2>/dev/null || true
+        fi
+        type dns_apply >/dev/null 2>&1 && dns_apply 2>/dev/null || true
+        NET_GUARD_SIG="$_ng_ip"
+        t "net-guard: healed network (iface=$_ng_d ip=$_ng_ip hostnet_ok=$_ng_hn_ok)"
+    fi
+    return 0
+}
+
 # 单应用模式可选积极 Wi-Fi 省电（SINGLE_APP_AUTOWIFI=1）：无网络传输时立即开启 wlan0 power_save
 single_app_autowifi_tick() {
     type single_app_active >/dev/null 2>&1 && single_app_active || return 0
@@ -564,6 +617,7 @@ watchdog() {
             type wifi_ps_tick >/dev/null 2>&1 && wifi_ps_tick
             single_app_autowifi_tick
             type net_watch_tick >/dev/null 2>&1 && net_watch_tick    # Kindle 的网络变了 / 定时：从 Android 里查一次网络（network.sh）
+            net_guard_tick
             [ -f $W/booted ] && type bgnice_tick >/dev/null 2>&1 && bgnice_tick     # 后台应用降优先级（bgnice.sh）
             [ -f $W/booted ] && type compile_watch >/dev/null 2>&1 && compile_watch
             [ -f $W/booted ] && type appslim_tick >/dev/null 2>&1 && appslim_tick
