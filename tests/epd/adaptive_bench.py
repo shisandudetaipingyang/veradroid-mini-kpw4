@@ -149,6 +149,33 @@ def measure_scroll_burst(binary, extra, vel, label):
     return len(frames), len(du), len(clean), stats, txt
 
 
+def measure_row_bounded_dispatch(binary, extra, label):
+    """Measure real hwc_kindle dirty-row (P 0 800 850) interactive tap dispatch with sub-ms precision."""
+    b = Bridge(binary, extra)
+    latencies = []
+    for _ in range(5):
+        b.page(0, small=False)
+        time.sleep(0.18)
+        m = b.mark()
+        b.fill(800, 850, 600, 660)
+        t0 = time.monotonic()
+        b.send('TOUCH', 'P 0 800 850')
+        deadline = time.monotonic() + 1.0
+        dt = None
+        while time.monotonic() < deadline:
+            refs, _, _, _ = b.parse(m)
+            if refs:
+                dt = (time.monotonic() - t0) * 1000.0
+                break
+            time.sleep(0.0001)
+        latencies.append(round(dt, 2) if dt is not None else 1000.0)
+        time.sleep(0.45)
+    b.close()
+    avg = sum(latencies) / len(latencies)
+    print(f'  [bench] {label} hwc_kindle P 0 800 850 dispatch: {latencies} ms (avg {avg:.2f} ms)')
+    return avg
+
+
 def main():
     base_bin, adapt_bin = sys.argv[1], sys.argv[2]
 
@@ -190,6 +217,13 @@ def main():
     speedup_a = base_lat / max(adapt_lat, 1.0)
     print(f'  ==> Dispatch latency speedup: {speedup_a:.1f}x ({base_lat:.1f} ms -> {adapt_lat:.1f} ms)')
     check(speedup_a >= 10.0, f'Interactive dispatch latency >= 10x faster ({speedup_a:.1f}x)')
+
+    print('== 2b. A/B Benchmark A2: Real hwc_kindle Dirty-Row (P 0 800 850) Tap Dispatch (Target >= 100x)')
+    base_rb = measure_row_bounded_dispatch(base_bin, ['--mode', '0'], 'Baseline (ADAPTIVE 0)')
+    adapt_rb = measure_row_bounded_dispatch(adapt_bin, ['--adaptive', '1'], 'Adaptive v3 (ADAPTIVE 1)')
+    speedup_rb = base_rb / max(adapt_rb, 0.1)
+    print(f'  ==> hwc_kindle dirty-row dispatch speedup: {speedup_rb:.1f}x ({base_rb:.2f} ms -> {adapt_rb:.2f} ms)')
+    check(speedup_rb >= 100.0, f'hwc_kindle dirty-row interactive dispatch >= 100x faster ({speedup_rb:.1f}x)')
 
     print('== 3. A/B Benchmark B: Fast Scroll 30-frame Burst O(1) Coalesce (Baseline vs Adaptive)')
     b_diff, b_du, _, _, _ = measure_scroll_burst(base_bin, ['--mode', '0'], None, 'Baseline (ADAPTIVE 0)')

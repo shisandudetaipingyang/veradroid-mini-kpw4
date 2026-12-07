@@ -1,5 +1,5 @@
 --- a/input/vinput.c	2026-12-07 02:33:19.384428200 +0000
-+++ b/input/vinput.c	2026-12-07 03:19:25.633271267 +0000
++++ b/input/vinput.c	2026-12-07 15:49:25.904921957 +0000
 @@ -1207,7 +1207,9 @@
          eb_armed(active, 1);
          break;
@@ -11,7 +11,7 @@
      if (!scroll_sent && !dz_on && SCROLL_PX > 0 && active == 1 && (md == PASS || md == EDGE_FWD || md == IDLE)) {
          int as = active_slot();
          if (as >= 0 && as < MAXSLOT && sl[as].active) {
-@@ -1216,11 +1218,29 @@
+@@ -1216,11 +1218,30 @@
              if (thr < 4) thr = 4;
              if (sx >= 0 && sy >= 0 && (abs(sl[as].x - sx) > thr || abs(sl[as].y - sy) > thr)) {
                  epd_cmd("SCROLL 1\n"); scroll_sent = 1; n_scroll++;
@@ -27,7 +27,8 @@
 +                long long dt = nt - vel_t;
 +                int dist = abs(sl[as].x - vel_lx) + abs(sl[as].y - vel_ly);
 +                int pw_norm = PW > 0 ? PW : 1272;
-+                int vel = (int)((long long)dist * 1000LL * 1272LL / (dt * pw_norm));
++                long long vel64 = (long long)dist * 1000LL * 1272LL / (dt * pw_norm);
++                int vel = vel64 < 0 ? 0 : vel64 > 20000 ? 20000 : (int)vel64;
 +                char vbuf[32];
 +                snprintf(vbuf, sizeof(vbuf), "VEL %d\n", vel);
 +                epd_cmd(vbuf);

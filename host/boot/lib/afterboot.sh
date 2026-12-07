@@ -414,7 +414,7 @@ single_app_boot() {
     if type appslim_apply >/dev/null 2>&1 && grep -q "^$SINGLE_APP " "${APPSLIM_CONF:-$VD/boot/appslim.conf}" 2>/dev/null; then
         appslim_apply "$SINGLE_APP" prelaunch || true
     fi
-    [ "$SINGLE_APP" = "com.tencent.weread.eink" ] && adb_sh 'dumpsys package com.tencent.weread.eink 2>/dev/null | awk "/disabledComponents:/{f=1;next} f && /^[^ ]/{f=0} f && /SegmentService/{exit 0} END{exit 1}" && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 || true'
+    [ "$SINGLE_APP" = "com.tencent.weread.eink" ] && adb_sh 'dumpsys package com.tencent.weread.eink 2>/dev/null | awk "/disabledComponents:/{f=1;next} f && /:/{f=0} f && /SegmentService/{ok=1;exit} END{exit !ok}" && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 || true'
     if [ "${SINGLE_APP_AUDIO:-1}" != 1 ]; then
         adb_sh 'stop audioserver; stop mediaserver; stop drmserver' >/dev/null 2>&1 || true
     fi
