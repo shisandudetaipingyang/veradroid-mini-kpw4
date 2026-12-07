@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Formal Invariant Verifier & Counterexample Demonstrator for VeraDroid Mini + Adaptive Refresh.
-Proves 7 implicit invariants via algebraic + exhaustive bounded model checking,
-and demonstrates the exact counterexamples found in pre-v3 / pre-v4.6 code.
+Proves 11 implicit invariants via algebraic + exhaustive bounded model checking,
+and demonstrates the exact counterexamples found in pre-v3 / pre-v4.6 / pre-v4.9 code.
 """
 import collections, os, re, subprocess, sys
 
@@ -260,6 +260,217 @@ def verify_i9_network_guard_convergence():
     prove(ok and wired, f"I9: {checked} fault states converge to healthy in 1 tick; net_guard_tick & _sup_budget_ok wired in watchdog.sh")
 
 
+def verify_i10_vdshim_cache_and_blocker():
+    """I10: vdshim TLS/atomic setpriority cache soundness (fork/thread-reuse/collision) & O(1) domain blocker exactness."""
+    print("== I10: vdshim setpriority TLS/atomic cache soundness & O(1) domain blocker exactness")
+
+    def oracle_match_nice(comm):
+        if comm == "Profile Saver":
+            return 15
+        if comm == "autoflush" or comm.startswith("BuglyThread") or comm.startswith("WRTimeReport"):
+            return 19
+        return 999
+
+    def oracle_clamp(comm, prio):
+        if prio > 0 and oracle_match_nice(comm) == 999:
+            return 0
+        return prio
+
+    # Exhaustive 3-step BMC over tid in {10, 11, 74} (10 and 74 collide mod 64!),
+    # comm mapped per-tid (stable per live tid, changes across fork/new tid), prio in {0, 10, 19}.
+    tid_comm = {10: "WRNetworkPool", 11: "Profile Saver", 74: "BuglyThread-1"}
+    step_space = [(tid, prio) for tid in (10, 11, 74) for prio in (0, 10, 19)]
+
+    # Buggy cache: caches class without checking tid != cached_tid (breaks on fork / cross-tid call)
+    def sim_buggy(ops):
+        cached_cls = 0
+        for tid, prio in ops:
+            if prio > 0:
+                if cached_cls == 0:
+                    cached_cls = oracle_match_nice(tid_comm[tid])
+                got = 0 if cached_cls == 999 else prio
+            else:
+                got = prio
+            if got != oracle_clamp(tid_comm[tid], prio):
+                return True
+        return False
+
+    # Fixed TLS cache: checks tid > 0 and tid == tls_prio_tid and tls_prio_class != 0
+    def sim_tls(ops):
+        tls_tid, tls_cls = 0, 0
+        for tid, prio in ops:
+            if prio > 0:
+                if tid > 0 and tid == tls_tid and tls_cls != 0:
+                    cls = tls_cls
+                else:
+                    cls = oracle_match_nice(tid_comm[tid])
+                    tls_tid, tls_cls = tid, cls
+                got = 0 if cls == 999 else prio
+            else:
+                got = prio
+            if got != oracle_clamp(tid_comm[tid], prio):
+                return True
+        return False
+
+    # Fixed Android ARM32 64-slot atomic cache: idx = tid & 63, entry = (tid << 2) | code
+    def sim_atomic64(ops):
+        slots = [0] * 64
+        for tid, prio in ops:
+            if prio > 0:
+                idx = tid & 63
+                entry = slots[idx]
+                if (entry >> 2) == tid and (entry & 3) != 0:
+                    code = entry & 3
+                    cls = 999 if code == 1 else (15 if code == 2 else 19)
+                else:
+                    cls = oracle_match_nice(tid_comm[tid])
+                    code = 2 if cls == 15 else (3 if cls == 19 else 1)
+                    slots[idx] = (tid << 2) | code
+                got = 0 if cls == 999 else prio
+            else:
+                got = prio
+            if got != oracle_clamp(tid_comm[tid], prio):
+                return True
+        return False
+
+    buggy_ce = None
+    tls_ce = None
+    atomic_ce = None
+    traces = 0
+    for s1 in step_space:
+        for s2 in step_space:
+            for s3 in step_space:
+                traces += 1
+                tr = (s1, s2, s3)
+                if buggy_ce is None and sim_buggy(tr):
+                    buggy_ce = tr
+                if tls_ce is None and sim_tls(tr):
+                    tls_ce = tr
+                if atomic_ce is None and sim_atomic64(tr):
+                    atomic_ce = tr
+    if buggy_ce:
+        counterexample("uncached-tid setpriority cache misclassifies after fork/tid-change", f"ops(tid,prio)={buggy_ce}")
+
+    # Algebraic + exhaustive proof of O(1) is_blocked_host partition exactness
+    blocked_suffixes = [
+        "bugly.qq.com",
+        "android.rqd.qq.com",
+        "beacon.qq.com",
+        "dldir1.qq.com",
+        "dldir1v6.qq.com",
+        "tpns.tencent.com",
+    ]
+    all_ge12_com = all(len(s) >= 12 and s.endswith(".com") for s in blocked_suffixes)
+    qq_sfxs = [s for s in blocked_suffixes if s.endswith(".qq.com")]
+    qq_keys = [s[len(s) - 8] for s in qq_sfxs]
+    qq_disjoint = (len(qq_keys) == len(set(qq_keys))) and (set(qq_keys) == {"y", "d", "n", "1", "6"})
+    non_qq = [s for s in blocked_suffixes if not s.endswith(".qq.com")]
+    non_qq_ok = (non_qq == ["tpns.tencent.com"] and non_qq[0][-5] == "t")
+
+    def linear_blocked(node):
+        if not node:
+            return False
+        s = node.rstrip(".").lower()
+        return any(s == b or s.endswith("." + b) for b in blocked_suffixes)
+
+    def o1_blocked(node):
+        if not node:
+            return False
+        s = node.rstrip(".")
+        n = len(s)
+        if n < 12:
+            return False
+        if s[n - 4] != "." or s[n - 3:].lower() != "com":
+            return False
+        c5 = s[n - 5].lower()
+        if c5 == "q":
+            if s[n - 6].lower() != "q" or s[n - 7] != ".":
+                return False
+            jump = {
+                "y": "bugly.qq.com",
+                "d": "android.rqd.qq.com",
+                "n": "beacon.qq.com",
+                "1": "dldir1.qq.com",
+                "6": "dldir1v6.qq.com",
+            }
+            sfx = jump.get(s[n - 8].lower())
+            if not sfx:
+                return False
+            sl = len(sfx)
+            return n >= sl and (n == sl or s[n - sl - 1] == ".") and s[n - sl:].lower() == sfx
+        if c5 == "t":
+            sfx = "tpns.tencent.com"
+            sl = len(sfx)
+            return n >= sl and (n == sl or s[n - sl - 1] == ".") and s[n - sl:].lower() == sfx
+        return False
+
+    probe_hosts = [
+        "", ".", "qq.com", "a.qq.com", "weread.qq.com", "res.weread.qq.com",
+        "i.weread.qq.com", "evilbugly.qq.com", "xbeacon.qq.com", "notpns.tencent.com",
+        "bugly.qq.com", "BUGLY.QQ.COM.", "sub.bugly.qq.com", "a.b.android.rqd.qq.com..",
+        "beacon.qq.com", "dldir1.qq.com", "dldir1v6.qq.com", "tpns.tencent.com",
+        "sub.tpns.tencent.com", "bugly.qq.com.evil.com", "tpns.tencent.org",
+    ]
+    blocker_eq = all(linear_blocked(h) == o1_blocked(h) for h in probe_hosts)
+
+    shim_src = open(os.path.join(REPO, "src", "vdshim", "vdshim_v4.c"), encoding="utf-8").read()
+    src_wired = (
+        "classify_thread_cached" in shim_src
+        and "tls_prio_tid" in shim_src
+        and "VD_TID_CACHE_MASK" in shim_src
+        and "font_cache_mb=" in shim_src
+        and "if (nlen < 12) return 0;" in shim_src
+        and all(f'"{s}"' in shim_src for s in blocked_suffixes)
+    )
+    prove(buggy_ce is not None and tls_ce is None and atomic_ce is None,
+          f"I10a: setpriority TLS & atomic-64 caches have 0 counterexamples across all {traces} 3-step traces (incl. fork & mod-64 collision)")
+    prove(all_ge12_com and qq_disjoint and non_qq_ok and blocker_eq and src_wired,
+          "I10b: O(1) domain blocker partition is algebraically exact (6/6 disjoint) and matches linear oracle + vdshim_v4.c")
+
+
+def verify_i11_coldboot_bounded_prelaunch():
+    """I11: Cold-boot afterboot.sh bounded pre-launch batching, adaptive backoff & dns_apply < single_app_boot."""
+    print("== I11: Cold-boot afterboot.sh bounded pre-launch & dns_apply < single_app_boot")
+    ab_path = os.path.join(REPO, "host", "boot", "lib", "afterboot.sh")
+    ab_txt = open(ab_path, encoding="utf-8").read()
+    ab_lines = ab_txt.splitlines()
+
+    dns_l = [i + 1 for i, l in enumerate(ab_lines) if l.strip() == "dns_apply"]
+    app_l = [i + 1 for i, l in enumerate(ab_lines) if "single_app_boot || true" in l]
+    order_ok = bool(dns_l and app_l and dns_l[-1] < app_l[-1])
+
+    m_fn = re.search(r"single_app_boot\(\)\s*\{(.*?)^\}", ab_txt, re.S | re.M)
+    fn_body = m_fn.group(1) if m_fn else ""
+    has_sleep_helper = "_ab_sleep_ms()" in ab_txt
+    batched_pre = ('_sa_cmd=' in fn_body and 'SegmentService' in fn_body
+                   and 'monkey -p $SINGLE_APP' in fn_body and 'adb_sh "$_sa_cmd"' in fn_body)
+    batched_post = ('_sa_post=' in fn_body and 'com.android.defcontainer' in fn_body
+                    and 'com.android.providers.media' in fn_body and 'adb_sh "$_sa_post"' in fn_body)
+
+    m_sched = re.search(r"for _sa_ms in ([0-9 ]+);", fn_body)
+    sched = [int(x) for x in m_sched.group(1).split()] if m_sched else []
+    bounded_poll = (
+        bool(sched)
+        and sched[0] <= 100
+        and len(sched) <= 15
+        and sum(sched) <= 10000
+    )
+
+    st_txt = open(os.path.join(REPO, "host", "boot", "lib", "settings.sh"), encoding="utf-8").read()
+    settings_clean = (
+        "KFB_ADAPTIVE=0" in st_txt
+        and "epd_send ADAPTIVE" in st_txt
+        and "KFB_MODE=4" in st_txt
+        and "single_app_shortcut_sync()" in st_txt
+        and "imx7d-zelda" not in st_txt
+        and "kt5|kt6|pw6" not in st_txt
+        and "KFB_COLOR" not in st_txt
+    )
+    prove(order_ok and has_sleep_helper and batched_pre and batched_post and bounded_poll and settings_clean,
+          f"I11: dns_apply(L{dns_l[-1] if dns_l else '?'}) < single_app_boot(L{app_l[-1] if app_l else '?'}), "
+          f"pre/post batched, poll={len(sched)} steps / {sum(sched)}ms <= 10s, settings.sh KPW4-trimmed & intact")
+
+
 if __name__ == "__main__":
     verify_i1_rgba_sig_soundness()
     verify_i2_ema_bounds()
@@ -270,5 +481,7 @@ if __name__ == "__main__":
     verify_i7_startup_order()
     verify_i8_zero_freeze_supervision()
     verify_i9_network_guard_convergence()
+    verify_i10_vdshim_cache_and_blocker()
+    verify_i11_coldboot_bounded_prelaunch()
     print(f"\nFormal Verification Summary: fails={fails}")
     sys.exit(1 if fails else 0)

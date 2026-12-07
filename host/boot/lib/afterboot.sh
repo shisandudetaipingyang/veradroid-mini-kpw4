@@ -393,7 +393,24 @@ weread_prefault() {
     return 0
 }
 
-# 单应用直达模式（VeraDroid Mini 默认）：跳过桌面 AOT，直接拉起 $SINGLE_APP 并回收空闲服务/输入法/MiniStub 内存。
+# BusyBox-safe sub-second sleep for adaptive cold-boot polling (usleep on Kindle, fractional sleep on GNU).
+_ab_sleep_ms() { # $1 = milliseconds
+    if [ "${1:-1000}" -ge 1000 ] 2>/dev/null; then
+        sleep $(( $1 / 1000 ))
+    elif command -v usleep >/dev/null 2>&1; then
+        usleep $(( $1 * 1000 )) 2>/dev/null || sleep 1
+    else
+        case "$1" in
+            50)  sleep 0.05 2>/dev/null || sleep 1 ;;
+            100) sleep 0.1  2>/dev/null || sleep 1 ;;
+            200) sleep 0.2  2>/dev/null || sleep 1 ;;
+            500) sleep 0.5  2>/dev/null || sleep 1 ;;
+            *)   sleep 1 ;;
+        esac
+    fi
+}
+
+# 单应用直达模式（VeraDroid Mini 默认）：跳过桌面 AOT，直接拉起 $SINGLE_APP 并回收空闲服务/MiniStub 内存。
 single_app_boot() {
     case "${SINGLE_APP:-}" in
         ''|none|default)
@@ -414,40 +431,46 @@ single_app_boot() {
     if type appslim_apply >/dev/null 2>&1 && grep -q "^$SINGLE_APP " "${APPSLIM_CONF:-$VD/boot/appslim.conf}" 2>/dev/null; then
         appslim_apply "$SINGLE_APP" prelaunch || true
     fi
-    [ "$SINGLE_APP" = "com.tencent.weread.eink" ] && adb_sh 'dumpsys package com.tencent.weread.eink 2>/dev/null | awk "/disabledComponents:/{f=1;next} f && /:/{f=0} f && /SegmentService/{ok=1;exit} END{exit !ok}" && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 || true'
+    # Batch pre-launch guards (SegmentService, optional audio stop) + pidof/monkey dispatch into 1 adb_sh round-trip.
+    _sa_cmd=""
+    if [ "$SINGLE_APP" = "com.tencent.weread.eink" ]; then
+        _sa_cmd="( dumpsys package com.tencent.weread.eink 2>/dev/null | awk '/disabledComponents:/{f=1;next} f && /:/{f=0} f && /SegmentService/{ok=1;exit} END{exit !ok}' && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 ) || true; "
+    fi
     if [ "${SINGLE_APP_AUDIO:-1}" != 1 ]; then
-        adb_sh 'stop audioserver; stop mediaserver; stop drmserver' >/dev/null 2>&1 || true
+        _sa_cmd="${_sa_cmd}stop audioserver; stop mediaserver; stop drmserver; "
     fi
+    _sa_cmd="${_sa_cmd}if pidof $SINGLE_APP >/dev/null 2>&1; then echo __SA_ALREADY__; else monkey -p $SINGLE_APP -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; pidof $SINGLE_APP >/dev/null 2>&1 && echo __SA_UP__; fi"
+    _sa_out=$(adb_sh "$_sa_cmd" 2>/dev/null || true)
     _sa_up=0
-    if adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1; then
-        _sa_up=1
-        t "[single-app] $SINGLE_APP already running (direct Java launch)"
-    else
-        adb_sh "monkey -p $SINGLE_APP -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || true
-        _sa_w=0
-        while [ $_sa_w -lt 8 ]; do
-            if adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1; then
-                _sa_up=1
-                break
-            fi
-            sleep 1; _sa_w=$((_sa_w + 1))
-        done
-    fi
+    case "$_sa_out" in
+        *__SA_ALREADY__*)
+            _sa_up=1
+            t "[single-app] $SINGLE_APP already running (direct Java launch)" ;;
+        *__SA_UP__*)
+            _sa_up=1 ;;
+        *)
+            for _sa_ms in 50 100 200 500 1000 1000 1000 1000 1000 1000 1000; do
+                _ab_sleep_ms "$_sa_ms"
+                if adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1; then
+                    _sa_up=1
+                    break
+                fi
+            done ;;
+    esac
     # Direct-Boot Layer 3 safety net: defer boot-fail-count reset to a 60s stability check
     if [ "$_sa_up" = 1 ] && [ -f "$VD/state/boot-fail-count" ]; then
         t "[direct-boot] $SINGLE_APP running, scheduling 60s stability check before resetting boot-fail-count"
         ( sleep 60; [ -f "$W/pid" ] && kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null && adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1 && { printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true; sync 2>/dev/null || true; t "[direct-boot] 60s stability confirmed, boot-fail-count reset to 0"; } ) </dev/null >>"$LOG" 2>&1 &
     fi
-    _sa_mt=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null)
+    # Batch post-launch cleanup into 1 adb_sh round-trip (KPW4 512MB: keep VeraIME warm on 512MB for instant search keyboard)
+    _sa_post="am force-stop com.android.defcontainer >/dev/null 2>&1"
+    _sa_mark_media=0
     if [ ! -f "$SYS/data/.vd-media-disabled" ] && pkg_installed com.android.providers.media; then
-        adb_sh 'pm disable-user --user 0 com.android.providers.media >/dev/null 2>&1'
-        : > "$SYS/data/.vd-media-disabled" 2>/dev/null || true
+        _sa_post="pm disable-user --user 0 com.android.providers.media >/dev/null 2>&1; $_sa_post"
+        _sa_mark_media=1
     fi
-    if [ -n "$_sa_mt" ] && [ "$_sa_mt" -lt 350000 ] 2>/dev/null; then
-        adb_sh 'am force-stop com.veradroid.mini >/dev/null 2>&1; am force-stop com.android.defcontainer >/dev/null 2>&1; am force-stop com.veradroid.ime >/dev/null 2>&1'
-    else
-        adb_sh 'am force-stop com.android.defcontainer >/dev/null 2>&1'   # v4.5: keep VeraIME warm on 512MB for instant search keyboard
-    fi
+    adb_sh "$_sa_post" >/dev/null 2>&1 || true
+    [ "$_sa_mark_media" = 1 ] && { : > "$SYS/data/.vd-media-disabled" 2>/dev/null || true; }
     : > "$W/single_app.started" 2>/dev/null || true
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
@@ -612,32 +635,37 @@ ab_stopping() { ab_sp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null); [ -n "$ab
 after_boot() {
     # Re-assert binder before waiting — covers init races that hide the node.
     binder_repair 2>/dev/null || true
-    local i=0 w=2 n t0 el P0
+    local i=0 w=1 n t0 el P0
     MEDIA_STOPPED=
+    _ab_nosec=0; grep -q '^Seccomp:' /proc/self/status 2>/dev/null || _ab_nosec=1
     t0=$(cut -d. -f1 /proc/uptime); P0=$(cat $W/pid 2>/dev/null)
-    # First boot after an upgrade re-dexopts every app (the installer clears dalvik-cache): with a big app such as
-    # WeRead that took 11 min on a 5.17 emulator. Giving up after 5 min skipped the whole after_boot for that session
-    # (no $W/booted -> no background compile, no IME / .vdhome / time format fixes). Keep waiting up to 30 min:
-    # every 2 s for the first 5 min, then every 10 s. The loop still ends at once when the container goes away.
+    # First boot after an upgrade re-dexopts every app: wait up to 30 min with adaptive cadence
+    # (1s for first 60s to cut post-boot_completed overshoot, 2s until 5 min, then 10s).
     while :; do
         # Re-read live pid each iteration (container may have been restarted; shell $P goes stale).
         P=$(cat $W/pid 2>/dev/null)
         [ -n "$P" ] && kill -0 "$P" 2>/dev/null || return 0
         # Android was restarted while we waited: the new start has its own after_boot.
         [ -z "$P0" ] || [ "$P" = "$P0" ] || return 0
-        # Do not run settings before boot_completed: every adb_sh is an nsenter+Android shell.
-        [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
-        # 内核没有 seccomp（3.0 / 4.1 的 Kindle 都没开）：mediacodec / mediaextractor 一进 minijail 就 abort，init 每几秒重启一次。
-        # 开机期间就要停：Oasis 3 模拟器上这两个循环吃满两个核，system_server 15 分钟都没开完机。它们在这些机器上本来就用不了。
-        if [ -z "$MEDIA_STOPPED" ] && ! grep -q '^Seccomp:' /proc/self/status 2>/dev/null &&
-           [ -n "$(adb_sh 'getprop init.svc.mediacodec' 2>/dev/null | tr -d '\r\n')" ]; then
-            adb_sh 'setprop ctl.stop mediacodec; setprop ctl.stop mediaextractor' >/dev/null 2>&1 && { MEDIA_STOPPED=1; t "no seccomp: stopped mediacodec / mediaextractor"; }
+        # Single adb_sh per poll: check boot_completed and (on no-seccomp 4.1 kernels) stop mediacodec/mediaextractor once.
+        if [ -z "$MEDIA_STOPPED" ] && [ "$_ab_nosec" = 1 ]; then
+            _ab_poll=$(adb_sh 'bc=$(getprop sys.boot_completed); [ "$bc" = 1 ] && echo __BOOT__; if [ -n "$(getprop init.svc.mediacodec)" ]; then setprop ctl.stop mediacodec; setprop ctl.stop mediaextractor; echo __MC_STOP__; fi' 2>/dev/null || true)
+            case "$_ab_poll" in
+                *__MC_STOP__*) MEDIA_STOPPED=1; t "no seccomp: stopped mediacodec / mediaextractor" ;;
+            esac
+            case "$_ab_poll" in
+                *__BOOT__*) break ;;
+            esac
+        else
+            [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
         fi
         el=$(( $(cut -d. -f1 /proc/uptime) - t0 ))
         [ $el -ge 1800 ] && { type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "after_boot: boot not completed after ${el}s"; return 0; }
-        [ $el -ge 300 ] && w=10
+        if [ $el -ge 300 ]; then w=10; n=6
+        elif [ $el -ge 60 ]; then w=2; n=15
+        else w=1; n=30; fi
         # Progress every ~30 s (every ~60 s after 5 min) so long first boots are diagnosable in veradroid.log
-        i=$((i + 1)); n=15; [ $w = 10 ] && n=6
+        i=$((i + 1))
         [ $((i % n)) -eq 0 ] && t "after_boot: still waiting for boot_completed (${el}s)"
         sleep $w
     done
@@ -656,23 +684,21 @@ after_boot() {
     # 有些机型/模拟器上 epd 收不到 Android 首帧，splash_end 的 FULL 也可能落在 e-ink 尚未就绪时；
     # 开机完成后再强制一次整页 GC16，避免停在原生 Kindle/黑屏。
     epd_send FULL
-    sleep 1
-    # 下面这些都是写进 Android 数据库后就一直有效的设置（settings / pm disable）。每条命令都要起一个新的 JVM，
-    # PW6 真机上一共约 10 秒 CPU，正好压在桌面刚出来的时候。每个版本只做一次；恢复出厂会清掉 data，标记跟着没了，自然重做。
+    _ab_sleep_ms 200
+    # 下面这些都是写进 Android 数据库后就一直有效的设置（settings / pm disable）。每个版本只做一次；
+    # 合并为单次 adb_sh 减少容器进入开销。
     ABV=$(cat $SYS/version 2>/dev/null); ABM=$SYS/data/.vd-afterboot
     AB_ONCE=
     [ -n "$ABV" ] && [ "$(cat $ABM 2>/dev/null)" = "$ABV" ] || AB_ONCE=1
     if [ -n "$AB_ONCE" ]; then
-        # AOSP crash dialogs (e.g. a transient media provider restart) cover the e-ink UI.
-        adb_sh 'settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0' >/dev/null 2>&1
-        # 系统里没有开机向导（Provision）：不标记“已完成设置”时 HOME 键被忽略（user setup is in progress）、快捷设置受限
-        adb_sh 'settings put global device_provisioned 1; settings put secure user_setup_complete 1' >/dev/null 2>&1
-        # 用不到的后台服务：通知排序助手常驻约 37 MB；并关闭云备份与后台扫描省电（参考文石 Go 6 Gen 2）
-        adb_sh 'pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0' >/dev/null 2>&1
+        _ab_once_cmd='settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0; settings put global device_provisioned 1; settings put secure user_setup_complete 1; pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0'
         if lowmem; then
             set -- $(heap_values); hg=$1; hs=$2   # 和 heap_fix 一致（memory.sh）
-            adb_sh 'for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 $p >/dev/null 2>&1; done; settings put global wifi_scan_always_enabled 0; setprop dalvik.vm.heapgrowthlimit '"$hg"'; setprop dalvik.vm.heapsize '"$hs" >/dev/null 2>&1 || true
+            _ab_once_cmd="$_ab_once_cmd; for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 \$p >/dev/null 2>&1; done; setprop dalvik.vm.heapgrowthlimit $hg; setprop dalvik.vm.heapsize $hs"
+            adb_sh "$_ab_once_cmd" >/dev/null 2>&1 || true
             t "low-ram: disabled extra pkgs"
+        else
+            adb_sh "$_ab_once_cmd" >/dev/null 2>&1 || true
         fi
     fi
     # 低内存机型（< 700MB）首次开机归零系统动画，避免 60Hz 过渡动画白烧 CPU；仅首次执行且不覆盖用户手动覆写
@@ -686,8 +712,6 @@ after_boot() {
     lmk_tune          # 运行时参数，不持久：每次开机都要做
     proc_limit_apply  # 机型文件的 PROC_LIMIT（memory.sh）：同样不持久
     trust_unlock      # 剪贴板可读（见 trust_unlock）
-    # 默认桌面固定为 VeraHome（装了自带“桌面”入口的应用后，系统会让用户重新选）。cmd 走 binder，不起 JVM，约 0.1 秒。
-    adb_sh 'cmd package set-home-activity com.veradroid.mini/.KioskActivity' >/dev/null 2>&1
     for _md in "$SYS/data/media" "$SYS/data/media/0"; do
         [ ! -L "$_md" ] && [ -d "$_md" ] && chmod 777 "$_md" 2>/dev/null   # init / vold 会把它们改回 770，传书和读书应用都要能进去
     done
@@ -741,17 +765,17 @@ RDME
     # 装完由 compile.sh 在后台低优先级编成 speed（F6）。APP_COMPILE=off 时保持以前的做法：
     # PW6 (957 MB) 安装时直接 speed；512 MB 机型 interpret-only。不在开机时编译（QEMU 上开机期间的 dex2oat 不可靠）。
     mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
-    # 512 MB（老机型全是）：安装时只做 verify-at-runtime。interpret-only 对大应用要几百 MB（番茄 243 MB dex：dex2oat 455 MB、
-    # 交换区用完、600 s 还没完），装的时候整机卡死；verify-at-runtime 74 s、256 MB。小应用装完照样由 compile.sh 在空闲时编。
+    # 512 MB（老机型全是）：安装时只做 verify-at-runtime；合并 set-home-activity 与 pm.dexopt.* 为单次 adb_sh。
     if [ "${APP_COMPILE:-auto}" != off ] && [ "${mt:-0}" -lt 700000 ] && [ "${COMPILE_BIG_LOW:-on}" != off ]; then
-        adb_sh 'setprop pm.dexopt.install verify-at-runtime; setprop pm.dexopt.bg-dexopt verify-at-runtime' >/dev/null 2>&1
+        _ab_dx=verify-at-runtime
     elif [ "${APP_COMPILE:-auto}" != off ]; then
-        adb_sh 'setprop pm.dexopt.install interpret-only; setprop pm.dexopt.bg-dexopt interpret-only' >/dev/null 2>&1
+        _ab_dx=interpret-only
     elif [ "${mt:-0}" -ge 700000 ]; then
-        adb_sh 'setprop pm.dexopt.install speed; setprop pm.dexopt.bg-dexopt speed' >/dev/null 2>&1
+        _ab_dx=speed
     else
-        adb_sh 'setprop pm.dexopt.install interpret-only; setprop pm.dexopt.bg-dexopt interpret-only' >/dev/null 2>&1
+        _ab_dx=interpret-only
     fi
+    adb_sh "cmd package set-home-activity com.veradroid.mini/.KioskActivity; setprop pm.dexopt.install $_ab_dx; setprop pm.dexopt.bg-dexopt $_ab_dx" >/dev/null 2>&1
     # 系统自带的 WebView（Chromium 52，读 /data/local/tmp/webview-command-line，调试版系统才有这个口子）。
     # 镜像里有空 GLES2（libGLESv2_vdnull，docs/webview-nogpu.md）时：不能 --disable-gpu——那样 WebView 不建同步合成器，
     # 网页正文永远空白；GPU 线程拿空 GLES2 建上下文，网页由 CPU 画。关掉要媒体服务的视频编解码探测（没有 mediaserver，
@@ -949,7 +973,11 @@ lmk_tune() {
     [ -n "$mt" ] && [ "$mt" -lt 700000 ] || return 0
     [ -x "$VD/bin/vdlmk" ] || { t "lmk: vdlmk missing"; return 0; }
     s=/proc/$P/root/dev/socket/lmkd
-    i=0; while [ ! -S "$s" ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+    for _lm_ms in 50 100 200 500; do
+        [ -S "$s" ] && break
+        _ab_sleep_ms "$_lm_ms"
+    done
+    i=0; while [ ! -S "$s" ] && [ $i -lt 29 ]; do sleep 1; i=$((i + 1)); done
     if [ -S "$s" ]; then
         "$VD/bin/vdlmk" "$s" 2048:0 3072:100 4096:200 8192:300 14336:900 16384:906 >>$LOG 2>&1 \
             && t "lmk: lmkd thresholds set" || t "lmk: vdlmk failed"

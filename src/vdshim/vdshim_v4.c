@@ -487,9 +487,21 @@ static int parse_tid(const char *name)
 
 static int match_thread_nice(const char *comm)
 {
-    if (!strcmp(comm, "Profile Saver")) return 15;
-    if (!strcmp(comm, "autoflush") || !strncmp(comm, "BuglyThread", 11) ||
-        !strncmp(comm, "WRTimeReport", 12)) return 19;
+    if (!comm || !comm[0]) return 999;
+    switch (comm[0]) {
+    case 'P':
+        if (!strcmp(comm, "Profile Saver")) return 15;
+        break;
+    case 'a':
+        if (!strcmp(comm, "autoflush")) return 19;
+        break;
+    case 'B':
+        if (!strncmp(comm, "BuglyThread", 11)) return 19;
+        break;
+    case 'W':
+        if (!strncmp(comm, "WRTimeReport", 12)) return 19;
+        break;
+    }
     return 999;
 }
 
@@ -517,6 +529,56 @@ static int read_tid_comm(int tid, char *comm, size_t cap)
     return 1;
 }
 
+/* Per-thread classification cache for setpriority() hot path.
+ * Avoids re-opening/reading/closing /proc/self/task/<tid>/comm on repeated calls
+ * from the same thread; automatically invalidates if tid != cached_tid (including post-fork).
+ * On Android ARM32 GCC 4.9, __thread lowers to libgcc emutls (pulling @LIBC_PRIVATE + malloc),
+ * so use a lock-free direct-mapped 64-slot atomic cache (pure @LIBC, zero sdiv/udiv). */
+#if !defined(__ANDROID__)
+static __thread int tls_prio_tid = 0;
+static __thread int tls_prio_class = 0;
+
+static int classify_thread_cached(int tid)
+{
+    if (tid > 0 && tid == tls_prio_tid && tls_prio_class != 0)
+        return tls_prio_class;
+    char comm[32];
+    if (!read_tid_comm(tid, comm, sizeof(comm)))
+        return 999;
+    int cls = match_thread_nice(comm);
+    tls_prio_tid = tid;
+    tls_prio_class = cls;
+    return cls;
+}
+#else
+#define VD_TID_CACHE_MASK 63u
+static volatile uint32_t g_tid_prio_cache[VD_TID_CACHE_MASK + 1u];
+
+static int classify_thread_cached(int tid)
+{
+    if (tid > 0 && (uint32_t)tid < (1u << 30)) {
+        uint32_t idx = (uint32_t)tid & VD_TID_CACHE_MASK;
+        uint32_t entry = __atomic_load_n(&g_tid_prio_cache[idx], __ATOMIC_RELAXED);
+        if ((entry >> 2) == (uint32_t)tid) {
+            uint32_t code = entry & 3u;
+            if (code == 1u) return 999;
+            if (code == 2u) return 15;
+            if (code == 3u) return 19;
+        }
+    }
+    char comm[32];
+    if (!read_tid_comm(tid, comm, sizeof(comm)))
+        return 999;
+    int cls = match_thread_nice(comm);
+    if (tid > 0 && (uint32_t)tid < (1u << 30)) {
+        uint32_t code = (cls == 15) ? 2u : ((cls == 19) ? 3u : 1u);
+        uint32_t idx = (uint32_t)tid & VD_TID_CACHE_MASK;
+        __atomic_store_n(&g_tid_prio_cache[idx], ((uint32_t)tid << 2) | code, __ATOMIC_RELAXED);
+    }
+    return cls;
+}
+#endif
+
 /* Prevent WeRead worker pools (WRNetworkPool/WRCommonPool/MPool/glide) from
  * self-deprioritizing on single-core KPW4 (which starved cover/chapter/idea
  * loading & caused HTTP 499). Clamp non-telemetry threads to nice <= 0. */
@@ -525,8 +587,7 @@ int setpriority(int which, int who, int prio)
     if (which == PRIO_PROCESS && prio > 0 && is_weread_proc()) {
         int saved = errno;
         int tid = (who == 0) ? (int)syscall(__NR_gettid) : who;
-        char comm[32];
-        if (!read_tid_comm(tid, comm, sizeof(comm)) || match_thread_nice(comm) == 999)
+        if (classify_thread_cached(tid) == 999)
             prio = 0;
         errno = saved;
     }
@@ -631,31 +692,56 @@ static void vdshim_weread_tick(void)
     errno = saved;
 }
 
-static int ci_eq(const char *a, const char *b, size_t n)
+static inline unsigned char ascii_lower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c;
+}
+
+static int ci_eq_lower(const char *a, const char *lower_b, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
-        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb) return 0;
+        if (ascii_lower((unsigned char)a[i]) != (unsigned char)lower_b[i])
+            return 0;
     }
     return 1;
+}
+
+static inline int match_suffix_ci(const char *node, size_t nlen, const char *sfx, size_t slen)
+{
+    if (nlen < slen) return 0;
+    if (nlen > slen && node[nlen - slen - 1] != '.') return 0;
+    return ci_eq_lower(node + nlen - slen, sfx, slen);
 }
 
 static int is_blocked_host(const char *node)
 {
     if (!node || !node[0]) return 0;
-    static const char *const blocked[] = {
-        "bugly.qq.com", "android.rqd.qq.com", "tpns.tencent.com",
-        "beacon.qq.com", "dldir1.qq.com", "dldir1v6.qq.com"
-    };
     size_t nlen = strlen(node);
     while (nlen > 0 && node[nlen - 1] == '.') nlen--;
-    for (size_t i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
-        size_t blen = strlen(blocked[i]);
-        if (nlen == blen && ci_eq(node, blocked[i], blen)) return 1;
-        if (nlen > blen && node[nlen - blen - 1] == '.' &&
-            ci_eq(node + nlen - blen, blocked[i], blen)) return 1;
+    /* O(1) pre-filter: shortest blocked suffix is "bugly.qq.com" (12 bytes) and all end with ".com". */
+    if (nlen < 12) return 0;
+    if (node[nlen - 4] != '.' ||
+        ((unsigned char)node[nlen - 3] | 0x20u) != 'c' ||
+        ((unsigned char)node[nlen - 2] | 0x20u) != 'o' ||
+        ((unsigned char)node[nlen - 1] | 0x20u) != 'm')
+        return 0;
+
+    unsigned char c5 = (unsigned char)node[nlen - 5] | 0x20u;
+    if (c5 == 'q') {
+        if (((unsigned char)node[nlen - 6] | 0x20u) != 'q' || node[nlen - 7] != '.')
+            return 0;
+        /* Direct O(1) jump on the unique char immediately before ".qq.com". */
+        switch (ascii_lower((unsigned char)node[nlen - 8])) {
+        case 'y': return match_suffix_ci(node, nlen, "bugly.qq.com", 12);
+        case 'd': return match_suffix_ci(node, nlen, "android.rqd.qq.com", 18);
+        case 'n': return match_suffix_ci(node, nlen, "beacon.qq.com", 13);
+        case '1': return match_suffix_ci(node, nlen, "dldir1.qq.com", 13);
+        case '6': return match_suffix_ci(node, nlen, "dldir1v6.qq.com", 15);
+        default:  return 0;
+        }
+    }
+    if (c5 == 't') {
+        return match_suffix_ci(node, nlen, "tpns.tencent.com", 16);
     }
     return 0;
 }

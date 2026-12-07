@@ -123,10 +123,7 @@ lowmem() {
     case "${LOWMEM:-auto}" in on|1) return 0 ;; off|0) return 1 ;; esac
     lowmem_ram
 }
-# ---- 具体机型（legacy 包）--------------------------------------------------------------------------------
-# 先看主板号（3.0 内核的 /proc/board_id，前三位是机型：亚马逊源码 include/boardid.h），没有或认不出再按硬件特征：
-#   3.0：有 fsr_keypad（PagePress）= Voyage；zforce / 短边 600 = KT2；面板短边 758 = PW2，1072 = PW3（Oasis 1 只认主板号）
-#   4.1：设备树 imx7d-zelda = Oasis 2 / 3（Oasis 2 的 5.16 内核没有 PID 命名空间）；imx6sll（rex）短边 600 = 入门款 2019，否则 PW4
+# ---- 具体机型（KPW4 / imx6sll）---------------------------------------------------------------------------
 # 测试 / 排障：$VD/submodel 里写机型名强制指定。结果缓存在 $W/submodel（一次运行内硬件不会变）。
 fb_short_side() {
     awk -F'[:x p]' '/^U:/ { w=$2; h=$3; if (w+0 > 0) { print (w < h ? w : h); exit } }' /sys/class/graphics/fb0/modes 2>/dev/null
@@ -136,22 +133,8 @@ model_sub() {
     [ -n "$W" ] && [ -s "$W/submodel" ] && { cat "$W/submodel"; return 0; }
     _ms=
     case "$(uname -r)" in
-        3.*)
-            case "$(cut -c1-3 /proc/board_id 2>/dev/null)" in
-                027|02A|02E|02F) _ms=pw2 ;;
-                01A|01B|025|026|047|048) _ms=kv ;;
-                051|052|053|054|055|056) _ms=kt2 ;;
-                067|068|13G) _ms=pw3 ;;
-                078|079|07F) _ms=oa1 ;;
-            esac
-            if [ -z "$_ms" ]; then
-                if grep -q 'Name="fsr_keypad"' /proc/bus/input/devices 2>/dev/null; then _ms=kv
-                elif grep -qi 'zforce' /proc/bus/input/devices 2>/dev/null; then _ms=kt2
-                else case "$(fb_short_side)" in 600) _ms=kt2 ;; 758) _ms=pw2 ;; 1072) _ms=pw3 ;; esac; fi
-            fi ;;
         4.1.*)
             case "$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)" in
-                *imx7d-zelda*) if [ -e /proc/self/ns/pid ]; then _ms=ko3; else _ms=oa2; fi ;;
                 *imx6sll*) case "$(fb_short_side)" in 600) _ms=kt4 ;; *) _ms=pw4 ;; esac ;;
             esac ;;
     esac
@@ -227,11 +210,6 @@ settings_migrate_idle() {
 settings_load() {
     settings_migrate_idle
     settings_defaults
-    # First-install default only.  It must be applied before settings.conf:
-    # otherwise every settings_apply() reset the user's animation choice to 0.
-    case "$(cat "$SYS/model" 2>/dev/null)" in
-        kt5|kt6|pw6) KFB_ANIM_MODE=0 ;;
-    esac
     # 512 MB 及以下机型默认启用单页共享缓冲 + RGB565 窗口缓冲（立省 16–30 MB 显存），机型文件与 settings.conf 仍可覆盖
     if lowmem_ram; then KFB_ONEPAGE=1; KFB_RGB565=1; fi
     # Optional per-model overlay (models/<id>.conf). User settings.conf still wins.
@@ -250,8 +228,6 @@ settings_load() {
     [ "$MODEL_SUB" = pw4 ] && dither_migrate
     settings_migrate_saverexit
     [ -f "$VD/boot/mini-config.conf" ] && . "$VD/boot/mini-config.conf"
-    # Color Kindles (e.g. Colorsoft / KSC) keep CFA color pipeline unless explicitly overridden in settings.conf
-    if [ "${KFB_COLOR:-0}" = 1 ]; then KFB_Y8=0; KFB_RGB565=0; fi
     [ -f "$SYS/settings.conf" ] && . "$SYS/settings.conf"
     case "${UPDATE_CHANNEL:-stable}" in beta) UPDATE_CHANNEL=beta ;; *) UPDATE_CHANNEL=stable ;; esac
     # 排障 / 测试用的覆盖：系统盘没挂上时也能改（settings.conf 在系统盘里）

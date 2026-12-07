@@ -60,33 +60,20 @@ heap_fix() {
     f=$R/system/build.prop
     [ -f "$f" ] || return 0
     mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+    _hf_kv=""
     _prop() {
-        k=$1; v=$2
-        if grep -q "^$k=" "$f"; then
-            sed -i "s|^$k=.*|$k=$v|" "$f"
-        else
-            echo "$k=$v" >> "$f"
-        fi
+        _hf_kv="${_hf_kv}${1}=${2}
+"
     }
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         set -- $(heap_values); hg=$1; hs=$2
-        if [ "${mt:-0}" -ge 350000 ] 2>/dev/null; then
-            _hs_start=${HEAP_START:-24m}
-            _prop dalvik.vm.heapstartsize "$_hs_start"
-            _prop dalvik.vm.heapgrowthlimit $hg
-            _prop dalvik.vm.heapsize $hs
-            _prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
-            _prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
-            _prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
-        else
-            _hs_start=${HEAP_START:-8m}
-            _prop dalvik.vm.heapstartsize "$_hs_start"
-            _prop dalvik.vm.heapgrowthlimit $hg
-            _prop dalvik.vm.heapsize $hs
-            _prop dalvik.vm.heapminfree ${HEAP_MINFREE:-512k}
-            _prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-2m}
-            _prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
-        fi
+        _hs_start=${HEAP_START:-24m}
+        _prop dalvik.vm.heapstartsize "$_hs_start"
+        _prop dalvik.vm.heapgrowthlimit $hg
+        _prop dalvik.vm.heapsize $hs
+        _prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
+        _prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
+        _prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
         _prop dalvik.vm.dex2oat-threads 1
         _prop dalvik.vm.image-dex2oat-threads 1
         [ "${ART_ISA_A9:-1}" = 1 ] && { _prop dalvik.vm.isa.arm.variant cortex-a9; _prop dalvik.vm.isa.arm.features default; }
@@ -95,38 +82,23 @@ heap_fix() {
         _prop ro.config.low_ram true
         _prop ro.config.max_starting_bg ${MAX_STARTING_BG:-2}
         _prop ro.sys.fw.bg_apps_limit 2
-        # 系统镜像是 userdebug：系统应用（VeraHome）主线程的每次读写盘都被 StrictMode 记一次、经 binder 报给 ActivityManager 写 dropbox。
-        # 慢机型开机时盘很忙，这些报告把桌面主线程卡住，HostService 启动超时 ANR（pw2-5122 模拟器的 traces：main 停在
-        # handleApplicationStrictModeViolation）。关掉 StrictMode 的调试报告。
+        # 关掉 userdebug 镜像的 StrictMode 调试报告，避免慢盘开机卡死主线程。
         _prop persist.sys.strictmode.disable true
-        # 换了系统镜像后第一次开机 PackageManager 给所有应用重新 dexopt（pm.dexopt.first-boot，镜像里是 interpret-only）：装了番茄这类
-        # 200 MB 以上 dex 的应用时要几百 MB，开机卡死。改成 verify-at-runtime，之后 compile.sh 空闲时再编（compile_low_big）。
         [ "${COMPILE_BIG_LOW:-on}" = off ] || _prop pm.dexopt.first-boot verify-at-runtime
         t "low ram ${mt}kB: heap ${_hs_start}/$hg/$hs + ro.config.low_ram=true"
     else
         if grep -q '^dalvik.vm.heapgrowthlimit=128m$' "$f"; then
-            sed -i 's/^dalvik.vm.heapgrowthlimit=128m$/dalvik.vm.heapgrowthlimit=256m/; s/^dalvik.vm.heapsize=256m$/dalvik.vm.heapsize=512m/' "$f" \
-                && t "heap limit raised to 256m/512m (was 128m)"
+            _prop dalvik.vm.heapgrowthlimit 256m
+            _prop dalvik.vm.heapsize 512m
+            t "heap limit raised to 256m/512m (was 128m)"
         fi
     fi
     if type single_app_active >/dev/null 2>&1 && single_app_active; then
         _prop ro.logd.size 16K
         _prop debug.sf.nobootanimation 1
-        if [ "${mt:-0}" -gt 0 ] && [ "${mt:-0}" -lt 350000 ] 2>/dev/null; then
-            _prop dalvik.vm.heapstartsize 6m
-            _prop dalvik.vm.heapgrowthlimit 48m
-            _prop dalvik.vm.heapsize 96m
-            _prop ro.config.max_starting_bg 1
-            _prop ro.sys.fw.bg_apps_limit 1
-            t "single-app 256MB guardrail (${mt}kB): heap 6/48/96m"
-        fi
     fi
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
-        if [ "${mt:-0}" -ge 350000 ] 2>/dev/null; then
-            _prop dalvik.vm.jitmaxsize ${JIT_MAXSIZE:-8m}
-        else
-            _prop dalvik.vm.jitmaxsize ${JIT_MAXSIZE:-4m}
-        fi
+        _prop dalvik.vm.jitmaxsize ${JIT_MAXSIZE:-8m}
         _prop ro.hwui.texture_cache_size 12
         _prop ro.hwui.layer_cache_size 8
     else
@@ -142,6 +114,35 @@ heap_fix() {
     _prop ro.hwui.gradient_cache_size 1
     _prop ro.hwui.drop_shadow_cache_size 2
     _prop persist.sys.scrollingcache 3
+    # Single-pass awk rewrite of build.prop (replaces ~22 grep + sed -i forks on eMMC).
+    if [ -n "$_hf_kv" ]; then
+        awk -v kv="$_hf_kv" '
+        BEGIN {
+            n = split(kv, lines, "\n")
+            for (i = 1; i <= n; i++) {
+                p = index(lines[i], "=")
+                if (p > 1) {
+                    k = substr(lines[i], 1, p - 1)
+                    if (!(k in val)) order[++ord_n] = k
+                    val[k] = substr(lines[i], p + 1)
+                }
+            }
+        }
+        {
+            p = index($0, "=")
+            if (p > 1) {
+                k = substr($0, 1, p - 1)
+                if (k in val) { print k "=" val[k]; seen[k] = 1; next }
+            }
+            print
+        }
+        END {
+            for (i = 1; i <= ord_n; i++) {
+                k = order[i]
+                if (!seen[k]) print k "=" val[k]
+            }
+        }' "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" || rm -f "$f.tmp"
+    fi
     t "[turbo] ART JIT + slim HWUI props applied"
     model_prop_fix "$f"
 }
@@ -227,13 +228,9 @@ model_prop_fix() {
     esac
 }
 
-# Java 堆上限（growthlimit / heapsize）：按内存给默认值，机型文件 / settings.conf 的 HEAP_GROWTH / HEAP_SIZE 可以改。
-# heap_fix（build.prop）和 after_boot（setprop）都用它，两处必须一致。
+# Java 堆上限（growthlimit / heapsize）：KPW4 512MB 默认 128m/192m，settings.conf 的 HEAP_GROWTH / HEAP_SIZE 可覆写。
 heap_values() {
-    _hm=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
-    _hg=128m; _hs=192m
-    [ -n "$_hm" ] && [ "$_hm" -lt 400000 ] && { _hg=96m; _hs=160m; }     # 256 MB（PW2）：Android 全部加起来只有约 200 MB 实际内存 + 交换文件
-    echo "${HEAP_GROWTH:-$_hg} ${HEAP_SIZE:-$_hs}"
+    echo "${HEAP_GROWTH:-128m} ${HEAP_SIZE:-192m}"
 }
 
 zram_algo_lz4() {
@@ -312,17 +309,8 @@ zram_on() {
     Z=/sys/block/zram0
     case "${ZRAM_MB:-512}" in auto|default) ZRAM_MB=512 ;; esac
     if [ -e $Z/disksize ] && [ "${ZRAM_MB:-0}" -gt 0 ] 2>/dev/null; then
-        # 3.0 内核（zram 是我们加载的模块，Kindle 自己没开）：按内存定大小，压缩后满载约占三分之一
-        # 4.1 内核（zram 编进内核了）同样按内存封顶：默认的 512 在 512 MB 机型上压满要占约 170 MB 实际内存
-        case "$(uname -r)" in 3.*|4.1.*) mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
-            if [ "$mt" -lt 400000 ] 2>/dev/null; then
-                if type single_app_active >/dev/null 2>&1 && single_app_active; then
-                    [ "$ZRAM_MB" -gt 224 ] && ZRAM_MB=224
-                    [ "$ZRAM_MB" -lt 224 ] && ZRAM_MB=224
-                else
-                    [ "$ZRAM_MB" -gt 160 ] && ZRAM_MB=160
-                fi
-            else [ "$ZRAM_MB" -gt 256 ] && ZRAM_MB=256; fi ;; esac
+        # 4.1 内核（KPW4 512 MB）按内存封顶 256 MB：默认的 512 压满要占约 170 MB 实际内存
+        case "$(uname -r)" in 3.*|4.1.*) [ "$ZRAM_MB" -gt 256 ] && ZRAM_MB=256 ;; esac
         # 512 MB 机型上 Kindle 自己已经开了 128 MB 的 zram0，其中大半被 Kindle 的 Java 界面占着；系统一跑起来交换区就满，
         # 一直在回收内存（KT5 模拟器实测 SwapFree 0、kswapd 长期占 CPU），非常卡。Android 启动前内存还宽裕时把它扩到
         # 256 MB（压缩后满载约占 85 MB 实际内存）。swapoff 要把已经换出的页读回来：可用内存不够就不动。扩大后不改回去。
@@ -354,9 +342,9 @@ zram_on() {
     fi
     swapfile_on        # 256 MB 机型或显式 SWAPFILE_MB>0：在 zram 之后作为二层溢流运存（prio 10）
     case "$(uname -r)" in 3.*) ;; *)
-        _sq_mt=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
-        _sq_ma=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
-        if [ "${VDSQUEEZE_MB:-64}" -gt 0 ] 2>/dev/null && [ -x "$VD/bin/vdsqueeze" ] && grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null &&            { [ "${_sq_mt:-0}" -lt 350000 ] 2>/dev/null || [ "${_sq_ma:-0}" -lt 150000 ] 2>/dev/null; }; then
+        set -- $(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d %d\n", t+0, a+0}' /proc/meminfo 2>/dev/null || echo "0 0")
+        _sq_mt=${1:-0}; _sq_ma=${2:-0}
+        if [ "${VDSQUEEZE_MB:-64}" -gt 0 ] 2>/dev/null && [ -x "$VD/bin/vdsqueeze" ] && grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null && [ "${_sq_ma:-0}" -lt 150000 ] 2>/dev/null; then
             if command -v vd_timeout >/dev/null 2>&1; then
                 _vdsq=$(vd_timeout 30 "$VD/bin/vdsqueeze" "${VDSQUEEZE_MB:-64}" 2>&1 || true)
             else
@@ -527,20 +515,7 @@ readahead_restore() {
 # 创建/复用 $SYS/vdswap.img（默认 256 MB，chmod 600，swapon -p 10）。停机时安全 swapoff 并保留文件供下次秒启。
 swapfile_mb() {
     case "${SWAPFILE_MB:-auto}" in
-        auto)
-            _sm_mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
-            if type single_app_active >/dev/null 2>&1 && single_app_active; then
-                if [ -n "$_sm_mt" ] && [ "$_sm_mt" -lt 350000 ] 2>/dev/null; then
-                    echo 256
-                else
-                    echo 0
-                fi
-            elif [ -n "$_sm_mt" ] && [ "$_sm_mt" -lt 400000 ] 2>/dev/null; then
-                echo 256
-            else
-                echo 0
-            fi ;;
-        *[!0-9]*|'') echo 0 ;;
+        auto|*[!0-9]*|'') echo 0 ;;
         *)
             if [ "$SWAPFILE_MB" -gt 256 ] 2>/dev/null; then echo 256; else echo "$SWAPFILE_MB"; fi ;;
     esac
@@ -661,24 +636,12 @@ tune_apply() {
                t "display: ro.sf.lcd_density=$LCD_DENSITY"
            fi ;;
     esac
-    page_keys_layout
     # 前光的机型参数给 action.sh（手势进程不读 settings.sh，只读这个小文件）
     { echo "FL_COLD=$FL_COLD"; echo "FL_WARM=$FL_WARM"; echo "FL_LIPC0_DIM=${FL_LIPC0_DIM:-0}"; } > $W/fl.conf 2>/dev/null
-    # Voyage 的 PagePress：deviced 的 fsrkeypad*Enable 决定压感键发不发事件（Kindle 只在阅读界面打开）。Android 运行期间打开，停止时恢复
-    : > $W/pk.state
-    for k in $PAGE_KEYS_ENABLE; do
-        case "$k" in *[!A-Za-z]*) continue ;; esac
-        v=$(lipc-get-prop com.lab126.deviced $k 2>/dev/null) || continue
-        echo "$k $v" >> $W/pk.state
-        lipc-set-prop -i com.lab126.deviced $k 1 2>/dev/null && t "keys: deviced $k=1 (was $v)"
-    done
     return 0
 }
 tune_restore() {
-    if [ -s $W/pk.state ]; then
-        while read k v; do lipc-set-prop -i com.lab126.deviced $k "$v" 2>/dev/null; done < $W/pk.state
-    fi
-    rm -f $W/pk.state $W/fl.conf
+    rm -f $W/fl.conf
     for kv in $TUNE_VM; do
         k=${kv%%:*}
         [ -f $W/vm.$k.state ] || continue
@@ -696,63 +659,6 @@ tune_restore() {
     fi
     return 0
 }
-# 翻页键的键位表（Android 先按设备名找 /system/usr/keylayout/<名字>.kl，找不到才用 Generic.kl）。只写两个翻页键：
-# 同一个设备上别的键（万一有电源键）在 Android 里就没有映射，不会让 Android 自己去睡眠。
-# PAGE_KEYS_MAP（设置 → 手势 → 实体翻页键，和蓝牙翻页器的 BT_PT_MAP 同一套值）：
-#   volume（默认）下一页 = VOLUME_DOWN、上一页 = VOLUME_UP：掌阅 / 微信读书 / 起点 / QQ 阅读 / 多看 / 阅读（Legado）都认音量键，
-#          认 PAGE_UP / PAGE_DOWN 的少（社区 Oasis 3：掌阅精选按翻页键没反应）；蓝牙翻页器、机身双击也默认发音量键
-#   page   PAGE_DOWN / PAGE_UP（0.8.13 以前的默认）
-#   dpad   DPAD_RIGHT / DPAD_LEFT
-# 改了 PK_CHANGED=1。
-page_keys_name() {
-    [ -n "$PAGE_KEYS" ] || return 0
-    case "$PAGE_KEYS" in *[!A-Za-z0-9_.\|-]*) return 0 ;; esac
-    _pkm=$(awk -v pat="\"($PAGE_KEYS)\"" '/^N: Name=/ { if ($0 ~ pat) { s=$0; sub(/^N: Name="/, "", s); sub(/"$/, "", s); print s; exit } }' /proc/bus/input/devices 2>/dev/null)
-    case "$_pkm" in
-        ''|*[!A-Za-z0-9_.-]*)
-            case "$PAGE_KEYS" in
-                *\|*) printf '%s\n' "${PAGE_KEYS%%|*}" ;;
-                *)    printf '%s\n' "$PAGE_KEYS" ;;
-            esac ;;
-        *) printf '%s\n' "$_pkm" ;;
-    esac
-}
-page_keys_layout() {
-    PK_CHANGED=
-    [ -n "$PAGE_KEYS" ] && [ -d "$R/system/usr/keylayout" ] || return 0
-    _pkname=$(page_keys_name)
-    [ -n "$_pkname" ] || return 0
-    case "$PAGE_KEYS_MAP" in
-        page) up=PAGE_UP; dn=PAGE_DOWN ;;
-        dpad) up=DPAD_LEFT; dn=DPAD_RIGHT ;;
-        *)    up=VOLUME_UP; dn=VOLUME_DOWN ;;
-    esac
-    _sw=0; [ "$PAGE_KEYS_SWAP" = 1 ] && _sw=1
-    _r180=0; type rot_deg >/dev/null 2>&1 && [ "$(rot_deg)" = 180 ] && _r180=1
-    if [ "$_sw" != "$_r180" ]; then k104=$dn; k109=$up; else k104=$up; k109=$dn; fi
-    f=$R/system/usr/keylayout/$_pkname.kl
-    printf '# generated by VeraDroid (boot/lib/memory.sh page_keys_layout)\nkey 104   %s\nkey 109   %s\n' $k104 $k109 > $W/kl.new
-    if ! cmp -s $W/kl.new "$f"; then
-        if cp $W/kl.new "$f" && chmod 644 "$f"; then PK_CHANGED=1; t "keys: $_pkname.kl 104=$k104 109=$k109"
-        else t "keys: cannot write $_pkname.kl (applies at the next Android start)"; fi
-    fi
-    rm -f $W/kl.new
-    return 0
-}
-# 设置里改了 PAGE_KEYS_MAP（settings.sh settings_apply）：Android 运行中时让它重新打开翻页键设备。键位表只在打开设备时读
-# （EventHub 盯着 /dev/input 的 IN_CREATE / IN_DELETE），所以在容器里把那个节点（container.sh 绑在 event2）换成同一个
-# 设备号的字符设备：删掉 = 关设备，mknod = 用新键位表重新打开。不重启 Android；做不了就下次启动生效。
-page_keys_apply() {
-    page_keys_layout
-    [ -n "$PK_CHANGED" ] && [ -n "$PAGE_KEYS" ] && alive $W/pid || return 0
-    _pkn=$(awk -v pat="\"($PAGE_KEYS)\"" '/^N: Name=/ { m = ($0 ~ pat) }
-        m && /^H: Handlers=/ { for (i = 1; i <= NF; i++) if (match($i, /event[0-9]+$/)) { print substr($i, RSTART); exit } }' /proc/bus/input/devices)
-    _pkd=$(cat /sys/class/input/$_pkn/dev 2>/dev/null)
-    case "$_pkd" in [0-9]*:[0-9]*) ;; *) t "keys: $PAGE_KEYS not found, new layout at the next Android start"; return 0 ;; esac
-    adb_sh "umount /dev/input/event2 2>/dev/null; rm -f /dev/input/event2 && mknod -m 666 /dev/input/event2 c ${_pkd%%:*} ${_pkd#*:}" >/dev/null 2>&1 \
-        && t "keys: $PAGE_KEYS reopened in Android ($PAGE_KEYS_MAP)" || t "keys: reopen failed, new layout at the next Android start"
-    return 0
-}
 # 关灯：powerd 写 0 之后，在 0 档还亮的机型上把 sysfs 的亮度也写 0（下一次 powerd 设亮度时会自己写回去）
 fl_off_sysfs() {
     [ "${FL_LIPC0_DIM:-0}" = 1 ] && [ -n "$FL_COLD" ] || return 0
@@ -768,31 +674,9 @@ proc_limit_apply() {
     t "am: background process limit $PROC_LIMIT (${r:-no reply})"
 }
 
-# 回环设备直读写（LOOP_DIO，默认 1）：内核支持 LOOP_SET_DIRECT_IO（>=4.4）时立即生效，3.0.35 / 4.1.15 不支持时优雅降级由 dedup_start 兜底。
-loopdio_set() { # loopN 0|1
-    f=/sys/block/$1/loop/dio
-    [ -r "$f" ] || return 1
-    [ "$(cat "$f")" = "$2" ] && return 0
-    "$VD/bin/vdloopdio" "$(loop_dev $1)" $2 2>>$LOG
-}
-loopdio_on() {
-    [ "${LOOP_DIO:-1}" = 1 ] && [ -x "$VD/bin/vdloopdio" ] || return 0
-    d=$(awk '$2 == "/mnt/base-us" {print $1}' /proc/mounts | tail -1)
-    n=$(echo "${d##*/}" | sed 's/^loop//')
-    case "$d" in /dev/loop*)
-        if [ -n "$n" ] && [ "$(cat /sys/block/loop$n/loop/dio 2>/dev/null)" = 0 ] && loopdio_set loop$n 1; then
-            echo loop$n > $W/loopdio.base; t "loop dio: /mnt/base-us (loop$n) direct"
-        fi ;;
-    esac
-    for l in $(img_loops); do loopdio_set $l 1 && t "loop dio: system image ($l) direct"; done
-    return 0
-}
-loopdio_restore() {
-    [ -f $W/loopdio.base ] || return 0
-    l=$(cat $W/loopdio.base); rm -f $W/loopdio.base
-    [ -x "$VD/bin/vdloopdio" ] && loopdio_set $l 0 && t "loop dio: /mnt/base-us ($l) back to buffered"
-    return 0
-}
+# KPW4 (kernel 4.1.15) lacks LOOP_SET_DIRECT_IO; dedup_start handles page-cache dedup.
+loopdio_on() { return 0; }
+loopdio_restore() { return 0; }
 
 # 页缓存去重（CACHE_DEDUP，默认 1；docs/legacy-perf.md）。系统盘是 vfat 上的 ext4 镜像（loop1），vfat 本身又挂在 eMMC 分区上的 loop0：
 # 缓冲方式的 loop 让 Android 读过的每一页在页缓存里存三份（ext4 文件、vfat 上的镜像文件、loop0 下的块设备）。4.9 以后的机型用

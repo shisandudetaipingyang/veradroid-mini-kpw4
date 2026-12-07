@@ -184,11 +184,239 @@ def test_historical_bug_invariants():
     prop("net_guard_tick()" in wd and "power_save off" in wd, "P14 (v4.8 net-stability): self-healing net_guard_tick disables power_save & heals hostnet/DNS")
 
 
+def test_vdshim_blocker_and_prio_properties():
+    """P15: 1,000+ random hostnames verifying O(1) is_blocked_host == linear oracle (compiled C).
+    P16: setpriority TLS & atomic-64 cache equivalence across 1,000+ random thread/prio sequences.
+    """
+    c_src = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline unsigned char ascii_lower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c;
+}
+
+static int ci_eq_lower(const char *a, const char *lower_b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (ascii_lower((unsigned char)a[i]) != (unsigned char)lower_b[i])
+            return 0;
+    }
+    return 1;
+}
+
+static inline int match_suffix_ci(const char *node, size_t nlen, const char *sfx, size_t slen)
+{
+    if (nlen < slen) return 0;
+    if (nlen > slen && node[nlen - slen - 1] != '.') return 0;
+    return ci_eq_lower(node + nlen - slen, sfx, slen);
+}
+
+static int is_blocked_host_o1(const char *node)
+{
+    if (!node || !node[0]) return 0;
+    size_t nlen = strlen(node);
+    while (nlen > 0 && node[nlen - 1] == '.') nlen--;
+    if (nlen < 12) return 0;
+    if (node[nlen - 4] != '.' ||
+        ((unsigned char)node[nlen - 3] | 0x20u) != 'c' ||
+        ((unsigned char)node[nlen - 2] | 0x20u) != 'o' ||
+        ((unsigned char)node[nlen - 1] | 0x20u) != 'm')
+        return 0;
+    unsigned char c5 = (unsigned char)node[nlen - 5] | 0x20u;
+    if (c5 == 'q') {
+        if (((unsigned char)node[nlen - 6] | 0x20u) != 'q' || node[nlen - 7] != '.')
+            return 0;
+        switch (ascii_lower((unsigned char)node[nlen - 8])) {
+        case 'y': return match_suffix_ci(node, nlen, "bugly.qq.com", 12);
+        case 'd': return match_suffix_ci(node, nlen, "android.rqd.qq.com", 18);
+        case 'n': return match_suffix_ci(node, nlen, "beacon.qq.com", 13);
+        case '1': return match_suffix_ci(node, nlen, "dldir1.qq.com", 13);
+        case '6': return match_suffix_ci(node, nlen, "dldir1v6.qq.com", 15);
+        default:  return 0;
+        }
+    }
+    if (c5 == 't') {
+        return match_suffix_ci(node, nlen, "tpns.tencent.com", 16);
+    }
+    return 0;
+}
+
+static int is_blocked_host_linear(const char *node)
+{
+    static const char *const k_blocked[] = {
+        "bugly.qq.com", "android.rqd.qq.com", "beacon.qq.com",
+        "dldir1.qq.com", "dldir1v6.qq.com", "tpns.tencent.com"
+    };
+    if (!node || !node[0]) return 0;
+    size_t nlen = strlen(node);
+    while (nlen > 0 && node[nlen - 1] == '.') nlen--;
+    for (size_t i = 0; i < sizeof(k_blocked) / sizeof(k_blocked[0]); i++) {
+        size_t slen = strlen(k_blocked[i]);
+        if (match_suffix_ci(node, nlen, k_blocked[i], slen)) return 1;
+    }
+    return 0;
+}
+
+int main(void)
+{
+    char line[256];
+    int n = 0;
+    while (fgets(line, sizeof(line), stdin)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        int a = is_blocked_host_o1(line);
+        int b = is_blocked_host_linear(line);
+        if (a != b) {
+            fprintf(stderr, "MISMATCH host='%s' o1=%d linear=%d\n", line, a, b);
+            return 1;
+        }
+        n++;
+    }
+    printf("BLOCKER_OK %d\n", n);
+    return 0;
+}
+"""
+    blocked = [
+        "bugly.qq.com", "android.rqd.qq.com", "beacon.qq.com",
+        "dldir1.qq.com", "dldir1v6.qq.com", "tpns.tencent.com",
+    ]
+    normal = [
+        "weread.qq.com", "res.weread.qq.com", "i.weread.qq.com",
+        "cdn.weread.qq.com", "qq.com", "tencent.com", "example.com", "a.b.org",
+    ]
+    alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-"
+
+    def rand_label(min_l=1, max_l=10):
+        return "".join(rng.choice(alphabet) for _ in range(rng.randint(min_l, max_l)))
+
+    def rand_case(s):
+        return "".join(c.upper() if rng.random() < 0.35 else c for c in s)
+
+    hosts = []
+    for _ in range(1000):
+        kind = rng.randint(0, 5)
+        if kind == 0:
+            h = rng.choice(blocked)
+        elif kind == 1:
+            h = f"{rand_label()}.{rng.choice(blocked)}"
+        elif kind == 2:
+            # Near-miss: prefix glued without dot (must NOT match)
+            h = f"{rand_label(1, 4)}{rng.choice(blocked)}"
+        elif kind == 3:
+            h = f"{rand_label()}.{rng.choice(normal)}" if rng.random() < 0.5 else rng.choice(normal)
+        elif kind == 4:
+            # Random suffix + .qq.com or .tencent.com
+            tld = rng.choice([".qq.com", ".tencent.com", ".com", ".net", ".org", ".cn"])
+            h = f"{rand_label()}{tld}"
+        else:
+            # Short or adversarial
+            h = rng.choice(["", ".", "..", "com", ".com", "qq.com", f"{rng.choice(blocked)}.evil.com"])
+        if rng.random() < 0.25:
+            h += "." * rng.randint(1, 3)
+        hosts.append(rand_case(h))
+
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "blocker.c")
+        exe = os.path.join(td, "blocker")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(c_src)
+        rc = subprocess.run(["gcc", "-O2", "-Wall", "-Werror", src, "-o", exe]).returncode
+        if rc != 0:
+            prop(False, "P15: compile O(1) is_blocked_host C oracle")
+        else:
+            res = subprocess.run([exe], input="\n".join(hosts) + "\n", capture_output=True, text=True)
+            prop(res.returncode == 0 and "BLOCKER_OK 1000" in res.stdout,
+                 "P15: O(1) is_blocked_host == linear oracle across 1,000 random hostnames (0 mismatches)")
+
+    # P16: setpriority TLS & atomic-64 cache across 1,000 random thread/prio/fork sequences
+    comms = [
+        "WRNetworkPool-1", "WRCommonPool-2", "MPool-0", "glide-disk",
+        "Profile Saver", "autoflush", "BuglyThread-1", "BuglyThread-9",
+        "WRTimeReport-0", "RenderThread", "Binder:1234_2",
+    ]
+
+    def match_nice(c):
+        if c == "Profile Saver":
+            return 15
+        if c == "autoflush" or c.startswith("BuglyThread") or c.startswith("WRTimeReport"):
+            return 19
+        return 999
+
+    p16_ok = True
+    total_ops = 0
+    for _ in range(100):
+        # Generate a pool of 8-16 distinct TIDs (deliberately including mod-64 collisions)
+        base_tid = rng.randint(100, 5000)
+        tids = [base_tid + rng.choice([0, 1, 2, 64, 128, 65, 192, rng.randint(3, 500)]) for _ in range(12)]
+        tids = list(dict.fromkeys(tids))
+        tid_to_comm = {t: rng.choice(comms) for t in tids}
+        tls_tid, tls_cls = 0, 0
+        atomic_slots = [0] * 64
+        cur_tid = tids[0]
+        for _step in range(25):
+            total_ops += 1
+            ev = rng.random()
+            if ev < 0.15:
+                # Simulated fork(): new child TID with its own comm
+                cur_tid = rng.randint(10000, 90000)
+                tid_to_comm[cur_tid] = rng.choice(comms)
+                tids.append(cur_tid)
+                who = 0
+            elif ev < 0.5:
+                # Self thread switch (another thread or same thread)
+                cur_tid = rng.choice(tids)
+                who = 0
+            else:
+                # Explicit target TID
+                who = rng.choice(tids)
+            eff_tid = cur_tid if who == 0 else who
+            prio = rng.randint(-10, 19)
+            expected = 0 if (prio > 0 and match_nice(tid_to_comm[eff_tid]) == 999) else prio
+
+            # TLS path
+            if prio > 0:
+                if eff_tid > 0 and eff_tid == tls_tid and tls_cls != 0:
+                    c_tls = tls_cls
+                else:
+                    c_tls = match_nice(tid_to_comm[eff_tid])
+                    tls_tid, tls_cls = eff_tid, c_tls
+                got_tls = 0 if c_tls == 999 else prio
+            else:
+                got_tls = prio
+
+            # Atomic 64-slot path
+            if prio > 0:
+                idx = eff_tid & 63
+                entry = atomic_slots[idx]
+                if (entry >> 2) == eff_tid and (entry & 3) != 0:
+                    code = entry & 3
+                    c_at = 999 if code == 1 else (15 if code == 2 else 19)
+                else:
+                    c_at = match_nice(tid_to_comm[eff_tid])
+                    code = 2 if c_at == 15 else (3 if c_at == 19 else 1)
+                    atomic_slots[idx] = (eff_tid << 2) | code
+                got_at = 0 if c_at == 999 else prio
+            else:
+                got_at = prio
+
+            if got_tls != expected or got_at != expected:
+                p16_ok = False
+                break
+        if not p16_ok:
+            break
+    prop(p16_ok, f"P16: setpriority TLS & atomic-64 cache == oracle across {total_ops} random thread/prio/fork ops (0 mismatches)")
+
+
 if __name__ == "__main__":
-    print("== VeraDroid Mini Property-Based Test Suite (v4.1 - v4.6) ==")
+    print("== VeraDroid Mini Property-Based Test Suite (v4.1 - v4.9) ==")
     test_c_oracles()
     test_segment_service_property()
     test_safety_random_traces()
     test_historical_bug_invariants()
+    test_vdshim_blocker_and_prio_properties()
     print(f"\nProperty Tests Summary: fails={fails}")
     sys.exit(1 if fails else 0)
