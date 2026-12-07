@@ -2,6 +2,18 @@
 
 All notable changes to the VeraDroid Mini KPW4 optimization & anti-brick overlay are documented here.
 
+## [v4.6] - 2026-12-07
+### Added
+- **Adaptive Refresh Scheduler for legacy i.MX6 e-ink (`patch/adaptive-epd.diff`, `patch/patch-adaptive-epd.sh`)** — upstream [xyc0677/veradroid#61](https://github.com/xyc0677/veradroid/issues/61):
+  - Discrete waveform state machine (`AS_IDLE` / `AS_READING` / `AS_MOTION` / `AS_CLEANUP` / `AS_FLASH`), opt-in via `ADAPTIVE 1` / `--adaptive 1` (default `0`, 0 regression on 70+ existing `tests/epd/run.py` tests).
+  - Per-waveform EMA panel completion latency self-calibration (`ema_du_ms`, `ema_du4_ms`, `ema_gray_ms`) in `waiter_main()`.
+  - O(1) pre-diff frame coalescing during `SCROLL 1` (`held_why == 7`) with 4-tier inverted velocity budget and post-`TOUCH` `fast_page` / tap bypass.
+- **NEON 128-bit RGBA row-hash pre-skip cache (`32 KB` static BSS)** — upstream [xyc0677/veradroid#62](https://github.com/xyc0677/veradroid/issues/62): skips unchanged rows before `rgba_to_y8_opaque` and `diff_row_y8` on plain `P 0` / GLES frames.
+- **Normalized touch scroll velocity reporting (`patch/adaptive-vinput.diff`, `patch/patch-adaptive-vinput.sh`)** — upstream [xyc0677/veradroid#63](https://github.com/xyc0677/veradroid/issues/63): emits rate-limited (50 ms) `VEL <px/s>` hints during `SCROLL 1` (verified E2E via QMP touch injection on ARMv7 QEMU).
+- **Cross-build script, offline A/B benchmark & design doc** (`scripts/build-adaptive.sh`, `tests/test-adaptive-epd.sh`, `tests/epd/adaptive_bench.py`, `docs/ADAPTIVE-REFRESH.md`) — upstream [xyc0677/veradroid#64](https://github.com/xyc0677/veradroid/issues/64):
+  - WSL offline A/B: interactive tap dispatch `200.8 ms → 6.4 ms` (**31.4×**), 30-frame fast-scroll full-frame diffs `38 → 4` (**9.5×**).
+  - ARMv7-A QEMU (`pw4-w1`, 6 rounds): plain `P 0` interactive dispatch `309.0 ms → 28.0 ms` (**11.0×**), dirty-row `P 0 800 850` `78.0 ms → 10.0 ms` (**7.8×**), zero crashes.
+
 ## [v4.5] - 2026-12-06
 ### Fixed
 - **USB export lock on return to Kindle**: `lifeline.sh` now copies `dropbear` into tmpfs (`$LIFELINE_RUN/dropbear`) before `exec`, eliminating open executable handles on `/mnt/base-us` so `volumd` exports USB cleanly while port-2222 rescue SSH stays alive.

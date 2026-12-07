@@ -1,14 +1,27 @@
-# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v4.5)
+# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v4.6)
 
 [![Release](https://img.shields.io/github/v/release/shisandudetaipingyang/veradroid-mini-kpw4)](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases)
-[![Tests](https://img.shields.io/badge/tests-60%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
+[![Tests](https://img.shields.io/badge/tests-60%2B70%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-blue.svg)](LICENSE)
 
-本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v4.5），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
+本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v4.6），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
 
-> 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构与 PC 端离线 AOT 预编译方案详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+> 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，新增 **v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)。
 
 ![VeraDroid Mini KPW4 技术路线图](docs/architecture-roadmap.jpg)
+
+---
+
+## v4.6 新增：老机型自适应刷新调度器（Adaptive Refresh v2）
+
+> 本模块借鉴 ProMotion 意图驱动思路，针对 i.MX6 EPDC 硬件波形物理上限重构为 **0 / 2.2 / 3.7 / 5.6 fps 离散波形预算调度**，已同步拆分为 4 条上游提案：[xyc0677/veradroid#61](https://github.com/xyc0677/veradroid/issues/61)、[#62](https://github.com/xyc0677/veradroid/issues/62)、[#63](https://github.com/xyc0677/veradroid/issues/63)、[#64](https://github.com/xyc0677/veradroid/issues/64)。
+
+- **离散波形状态机 + 三档 EMA 自校准**（`patch/adaptive-epd.diff`）：按 `MXCFB_WAIT_FOR_UPDATE_COMPLETE` 实测完成耗时动态校准 `DU` / `DU4` / `16-gray` 节拍（低温自动降档），静止保持 0 fps（`AS_IDLE=0`）；`TOUCH` 后翻页/点击直通绕过 `settle`/`hold` 空等。
+- **NEON 128-bit RGBA 行指纹预跳过缓存（32 KB）**：对无脏行范围的 `P 0`（如 GLES 帧）未变化行直接跳过转换与差分。
+- **反向触控速度合并**（`patch/adaptive-vinput.diff`）：`vinput.c` 每 50 ms 上报归一化拖动速度 `VEL <px/s>`，快滑在差分前 O(1) 合并中间帧，抬手后 1 次 16 灰清理。
+- **实测数据（默认 `ADAPTIVE 0` 零回归，开启 `ADAPTIVE 1`）**：
+  - WSL 离线：交互点击软件分发 **`200.8 → 6.4 ms`（31.4×）**，30 帧快滑全屏差分 **`38 → 4 次`（9.5×）**，70+ 项既有 `epd/run.py` 全部 PASS；
+  - ARMv7-A QEMU (`pw4-w1`) 6 轮全场景验证：plain `P 0` 交互分发 **`309.0 → 28.0 ms`（11.0×）**，`hwc_kindle` 脏行 `P 0 800 850` 分发 **`78.0 → 10.0 ms`（7.8×）**，`veradroid-input` QMP 触摸端到端实测产出 `SCROLL 1 / VEL 1265… / SCROLL 0`，零崩溃。详细数据与硬件物理边界见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)。
 
 ---
 
