@@ -1,14 +1,32 @@
-# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v4.6)
+# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v5.0)
 
 [![Release](https://img.shields.io/github/v/release/shisandudetaipingyang/veradroid-mini-kpw4)](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases)
-[![Tests](https://img.shields.io/badge/tests-60%2B70%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
+[![Tests](https://img.shields.io/badge/tests-59%2B70%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-blue.svg)](LICENSE)
 
-本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v4.6），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
+本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v5.0），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
 
-> 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，新增 **v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)。
+> 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，**v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)，**v5.0 原生预渲染页缓存架构** 详见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md)。
 
 ![VeraDroid Mini KPW4 技术路线图](docs/architecture-roadmap.jpg)
+
+---
+
+## v5.0 新增：微信读书原生预渲染页缓存引擎（参考实现）
+
+> 状态：v5.0 是**参考实现 + 离线基准 + 形式化验证**，尚未接入现网安装包；现网仍运行 Android 7.1 容器 + VeraDroid 显示桥。完整设计与边界见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md)。
+
+- **Zero-Android 翻页热路径**：`src/weread-arch/weread_fast_engine.{h,c}` 用 **8 槽预渲染 Y8 环形页缓存**（`prev-1`、`cur`、`next+1…next+6`）+ **32×32 脏块位图**替代 Android 渲染栈的重复光栅化与全屏差分；槽位 `page_id & 7`、tile 坐标 `>> 5`，ARMv7 目标文件 **`IDIV_COUNT=0`**。
+- **KPW4 1072×1448 实测**：页缓存常驻 **11.84 MB**（硬上限 16 MB）；软件翻页分发 **2.05 ms → 6.21 ns（≈329,810×）**；32×32 划线脏块刷新 **1.83 µs**。
+- **活动页保护**：预取远页若与 `cur_page_id` 槽位别名，直接拒绝覆盖（I12），宁可 miss 也不返回陈旧页；字号/主题变化走 `wf_invalidate_all()`，`flash_every`（基准 N=8）定期强制 GC16 清残影。
+- **形式化验证**：新增 I12–I14 不变量与 P17–P19 属性测试（5,000 次缓存操作 0 陈旧/0 换出、2,000 次脏块包围盒、1,000 次 GC16 节奏），全部通过。
+- **诚实边界**：上述倍数只统计软件分发路径，**不包含 EPDC 波形**；KPW4 的 DU 波形约 **177 ms**、DU4 约 **272 ms**，端到端翻页仍受面板物理上限约束（DU4 最低约 3.7 fps）。引擎本身不渲染文字，预光栅化页来源、排版与真机接入是后续工作。
+
+## v4.7 – v4.9：稳定性、热路径与冷启动收敛
+
+- **v4.7（2026-12-07）**：`adaptive-epd` 行指纹改为 4× 展开 NEON 128-bit 哈希（64 B/迭代），修复暂缓帧/换页时的 `rgba_sig` 失效（I1）；`adaptive-vinput` 的 `vel64` 在转 `int` 前钳位 `0..20000`（I4）；SegmentService `awk` 解析器支持任意行布局（I6）；`hwc_kindle` 脏行点击分发 **111×**（QEMU A/B，目标 ≥100×）；删除 1,799 行遗留补丁脚本/压测/生成器，新增 I1–I7 与 P1–P12 验证。
+- **v4.8（2026-12-08）**：显示桥/触摸前端的重启预算改为**滑动窗口**——连续 120 s 健康运行后清零，3 次快速崩溃后冷却 30 s，不再“累计 3 次永久放弃”（I8）；新增 `net_guard_tick()` 自愈网络守护：IP 变化/链路恢复时原子重写 `hostnet`、重放 DNS、关闭 `power_save`，稳态零子进程（I9）。
+- **v4.9（2026-12-08）**：`vdshim` 热路径加入线程分类缓存（非 Android 用 `__thread`，Android ARM32 用 64 槽无锁 `atomic` TID 缓存，纯 `@LIBC`、不引入 emutls）与 O(1) DNS 拦截预过滤，组合热路径 **≈190×**（262.0 ms → 1.35 ms / 10 万次调用）；冷启动把启动前守卫、`pidof`/`monkey` 合并为单次 `adb_sh`，50 ms IPC 模拟下 **1,493 → 413 ms（3.62×）**、IPC 往返 **8 → 4**；`build.prop` 改单趟 `awk`，删除非 KPW4 机型分支（I10–I11、P15–P16）。
 
 ---
 
@@ -38,17 +56,18 @@
 ## 目录结构
 
 ```text
-├── docs/                # 技术路线架构文档与架构图
+├── docs/                # 技术路线、自适应刷新与原生页缓存架构文档
 ├── src/
 │   ├── vdshim/          # libvdshim.so 源码、生成器、Bionic ABI 头文件与构建脚本
+│   ├── weread-arch/     # v5.0 8 槽预渲染页缓存 + 32×32 脏块引擎（参考实现）
 │   └── mini-guard/      # vdctl、vdlifeline、充电优化脚本与书库入口
-├── host/boot/lib/       # v4.5 宿主脚本（memory/afterboot/lifeline/watchdog/settings/safety）
+├── host/boot/lib/       # 宿主脚本（memory/afterboot/lifeline/watchdog/settings/safety）
 ├── patch/               # 针对上游树的幂等补丁脚本与 diff
 ├── scripts/             # 打包、安装与翻页压测脚本
-├── tests/               # 60 项离线防变砖与 v4.5 回归单测
+├── tests/               # 59 项离线防变砖单测 + 基准 + 不变量/属性验证
 ├── LICENSE              # Apache-2.0 协议
 ├── THIRD_PARTY_LICENSES.md # 上游与第三方组件许可证说明
-├── CHANGELOG.md         # v4.1 → v4.5 完整变更日志
+├── CHANGELOG.md         # v4.1 → v5.0 完整变更日志
 └── CONTRIBUTING.md      # 贡献与代码规范
 ```
 
@@ -67,7 +86,7 @@
    sync
    ```
 3. 安全弹出 Kindle，点击书库里的 **「VeraDroid Mini」** 即可生效（如遇异常可用 `vdctl rollback` 一键回退）。
-4. 离线回归单测（60/60 通过）：
+4. 离线回归单测（59/59 通过）：
    ```sh
    sh tests/test-mini-antibrick.sh
    ```

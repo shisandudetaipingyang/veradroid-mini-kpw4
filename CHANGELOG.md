@@ -2,6 +2,49 @@
 
 All notable changes to the VeraDroid Mini KPW4 optimization & anti-brick overlay are documented here.
 
+## [v5.0] - 2026-12-08
+### Added
+- **WeRead native pre-rendered page-cache & tile-delta engine (`src/weread-arch/weread_fast_engine.{h,c}`)** — reference implementation, not yet wired into the overlay installer:
+  - 8-slot ring cache of pre-rasterized Y8 pages (`prev-1`, `cur`, `next+1..+6`); slot index is `page_id & 7`, tile coordinates use `>> 5`, so the ARMv7 object has **`IDIV_COUNT=0`**.
+  - 32×32 dirty-tile bitmask (96 × `uint32_t` = 3072 tile bits) with minimal bounding-box flush and atomic reset; no full-screen diff for underlines/menus.
+  - Active-page alias protection: `wf_prefetch_put()` refuses to evict `cur_page_id` (returns 0); misses return `NULL` instead of stale data. `wf_invalidate_all()` covers font/theme/layout changes; `flash_every` forces a GC16 cleanup cadence.
+- **A/B benchmark (`tests/bench-weread-arch.c`)** — KPW4 1072×1448, host x86-64/WSL `-O2`:
+  - Page-cache footprint **11.84 MB** (`≤ 16 MB` invariant); software page-turn dispatch **2.05 ms → 6.21 ns (≈329,810×)**; 32×32 dirty-tile highlight flush **1.83 µs**.
+  - Scope is explicitly software dispatch only: the baseline is `RGBA→Y8 + row diff`, excluding Android/Skia/SurfaceFlinger/HWC and EPDC waits.
+- **Formal verification** — I12 (8-slot ring coherence / no active-page eviction), I13 (dirty-tile enclosure + atomic clear), I14 (≤ 16 MB and `IDIV_COUNT=0`); P17–P19 (5,000 random cache ops with 0 stale hits/evictions, 2,000 multi-rect enclosure/double-flush cases, 1,000-turn `flash_every=8` cadence).
+- **Design doc (`docs/WEREAD-NATIVE-ARCH.md`)** — old Android/ART/Skia/SF/HWC pipeline vs the native page-cache architecture, benchmark methodology, and the honest EPDC physical limits.
+
+### Notes
+- The v5.0 engine is a page store, not a renderer: it needs pre-rasterized Y8 pages from a native renderer or host/server prefetch. "Zero-Android" applies to the page-turn hot path only; the shipping overlay still runs the Android 7.1 container.
+- The **≈329,810×** figure is a software-path ratio. EPDC waveform duration is unchanged: DU ≈ **177 ms** (~5.6 fps), DU4 ≈ **272 ms** (~3.7 fps); end-to-end page turns remain panel-bound.
+
+## [v4.9] - 2026-12-08
+### Changed
+- **vdshim WeRead hot path**: thread classification cache (non-Android `__thread`; Android ARM32 64-slot lock-free atomic TID cache, pure `@LIBC`, no emutls) with first-character `comm` dispatch; O(1) pre-filtered `is_blocked_host()` telemetry DNS blocker.
+- **Cold-boot IPC batching (`host/boot/lib/afterboot.sh`)**: merged SegmentService/audio guard + `pidof`/`monkey` launch into one `adb_sh`; merged post-launch cleanup into one `adb_sh`; one poll now checks `sys.boot_completed` and no-seccomp `mediacodec`/`mediaextractor` stops; adaptive 1 s / 2 s / 10 s polling with a BusyBox-safe sub-second sleep helper.
+- **KPW4-only trim**: `memory.sh` rewrites `build.prop` in a single `awk` pass and drops non-KPW4 256 MB / 3.0-kernel / PagePress branches; `settings.sh` drops non-KPW4 model detection and the color pipeline.
+### Verified
+- I10 (TLS/atomic cache soundness incl. fork and mod-64 collision; O(1) blocker equals linear oracle), I11 (bounded pre-launch batching, `dns_apply` before `single_app_boot`); P15–P16.
+- Host benchmark (100,000 calls): naive `setpriority` **2,544.2 ns/call → 2.4 ns/call** (TLS, ~1,067×), atomic TID cache **2.7 ns/call** (~933×), blocked-host check **28.5 → 12.3 ns** (2.3×), combined hot path **262.0 ms → 1.35 ms (≈195×, reported as ≈190×)**.
+- Cold-boot mock benchmark (`IPC_MS=50`, 3 runs): `single_app_boot` **1,493 → 413 ms (3.62×)**, `adb_sh` round-trips **8 → 4**; `build.prop` rewrite **61 → 21 ms**.
+
+## [v4.8] - 2026-12-08
+### Fixed
+- **Zero-freeze display/touch supervision**: replaced the permanent 3-restart cap in `helpers_supervise()` with `_sup_budget_ok()` — the counter resets after 120 s of healthy uptime, and a burst of 3 rapid crashes triggers a 30 s cooldown instead of abandoning the service forever. Applied to `veradroid-epd` and `veradroid-input`; display restarts now re-send `ADAPTIVE` and `REDRAW`.
+- **Self-healing network guard**: added `net_guard_tick()` — atomically rewrites `hostnet` when link/IP changes or the file is truncated, re-applies DNS, disables Wi-Fi `power_save`, and stays at zero subprocesses in steady state.
+### Verified
+- I8 (sliding-window liveness + anti-busy-loop; pre-v4.8 permanent-freeze counterexample reproduced), I9 (8 fault states converge to healthy in 1 tick); P13–P14. Offline anti-brick suite: **59 passed, 0 failed**.
+
+## [v4.7] - 2026-12-07
+### Changed
+- **Adaptive EPD row-hash hardening (`patch/adaptive-epd.diff`)**: 4×-unrolled NEON 128-bit RGBA row hashing (64 B/iteration); `rgba_sig` is invalidated on deferred/held frames and on page-ID mismatch (I1), fixing stale-row skips after page aliasing.
+- **vinput velocity clamp (`patch/adaptive-vinput.diff`)**: `vel64` is clamped to `0..20000` before the `int` cast (I4), eliminating overflow on extreme drags.
+- **SegmentService detector**: `awk` parser now accepts arbitrary line layouts inside `disabledComponents` (I6).
+- **Dirty-row dispatch**: `hwc_kindle` `P 0 800 850` interactive dispatch **111×** faster in the QEMU A/B benchmark (target ≥ 100×).
+- **Cleanup**: removed 1,799 lines of legacy patch scripts, `scripts/flip-stress.sh` and the `vdshim_v4_gen.py` generator; `src/vdshim/vdshim_v4.c` remains the single source of truth.
+### Added
+- `tests/verify-invariants.py` (I1–I7 with counterexample reproductions) and `tests/test-properties.py` (P1–P12), plus `tests/epd/adaptive_bench.py` for the A2 latency and fast-scroll A/B measurements.
+
 ## [v4.6] - 2026-12-07
 ### Added
 - **Adaptive Refresh Scheduler for legacy i.MX6 e-ink (`patch/adaptive-epd.diff`, `patch/patch-adaptive-epd.sh`)** — upstream [xyc0677/veradroid#61](https://github.com/xyc0677/veradroid/issues/61):

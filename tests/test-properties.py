@@ -411,12 +411,117 @@ int main(void)
     prop(p16_ok, f"P16: setpriority TLS & atomic-64 cache == oracle across {total_ops} random thread/prio/fork ops (0 mismatches)")
 
 
+def test_weread_native_engine_properties():
+    """Properties P17-P19: Compiled C property tests against real src/weread-arch/weread_fast_engine.c."""
+    c_src = r"""
+#include "weread_fast_engine.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void)
+{
+    struct wf_engine e;
+    if (wf_init(&e, 1072, 1448, 8) != 0) return 1;
+    uint8_t *tmp = (uint8_t *)malloc(e.page_bytes);
+    if (!tmp) return 2;
+    srand(20261208);
+
+    /* P17: 5000 random cache ops -> active page NEVER evicted by aliasing prefetch, 0 stale hits */
+    uint8_t wfm = 0;
+    for (int t = 0; t < 5000; t++) {
+        int op = rand() % 4;
+        uint32_t pg = (uint32_t)(rand() % 32);
+        if (op == 0) {
+            tmp[0] = (uint8_t)(pg & 255u);
+            tmp[e.page_bytes - 1] = (uint8_t)((pg * 7u) & 255u);
+            int rc = wf_prefetch_put(&e, pg, tmp, WF_WFM_DU4);
+            if (rc < 0) return 3;
+            if (e.cur_page_id != 0xFFFFFFFFu) {
+                uint32_t cidx = e.cur_page_id & WF_SLOT_MASK;
+                if (!e.slots[cidx].valid || e.slots[cidx].page_id != e.cur_page_id) return 4;
+            }
+        } else if (op == 1) {
+            const uint8_t *buf = wf_jump_page(&e, pg, &wfm);
+            if (buf) {
+                if (buf[0] != (uint8_t)(pg & 255u) || buf[e.page_bytes - 1] != (uint8_t)((pg * 7u) & 255u)) return 5;
+            }
+        } else if (op == 2) {
+            int32_t d = (rand() % 3) - 1;
+            const uint8_t *buf = wf_turn_page(&e, d, &wfm);
+            if (buf && e.cur_page_id != 0xFFFFFFFFu) {
+                if (buf[0] != (uint8_t)(e.cur_page_id & 255u)) return 6;
+            }
+        } else {
+            wf_invalidate_all(&e, 1);
+            if (e.cur_page_id != 0xFFFFFFFFu) {
+                uint32_t cidx = e.cur_page_id & WF_SLOT_MASK;
+                if (!e.slots[cidx].valid || e.slots[cidx].page_id != e.cur_page_id) return 7;
+            }
+        }
+    }
+
+    /* P18: 2000 random multi-rect dirty-tile enclosure + idempotent double-flush */
+    for (int t = 0; t < 2000; t++) {
+        uint16_t ux0 = 1072, uy0 = 1448, ux1 = 0, uy1 = 0;
+        int nr = 1 + (rand() % 4);
+        for (int r = 0; r < nr; r++) {
+            uint16_t x0 = (uint16_t)(rand() % 1071);
+            uint16_t y0 = (uint16_t)(rand() % 1447);
+            uint16_t x1 = (uint16_t)(x0 + 1 + (rand() % (1072 - x0)));
+            uint16_t y1 = (uint16_t)(y0 + 1 + (rand() % (1448 - y0)));
+            wf_mark_dirty(&e, x0, y0, x1, y1);
+            if (x0 < ux0) ux0 = x0;
+            if (y0 < uy0) uy0 = y0;
+            if (x1 > ux1) ux1 = x1;
+            if (y1 > uy1) uy1 = y1;
+        }
+        struct wf_rect box;
+        if (!wf_flush_dirty(&e, &box)) return 8;
+        if (box.x0 > ux0 || box.y0 > uy0 || box.x1 < ux1 || box.y1 < uy1) return 9;
+        if (wf_flush_dirty(&e, &box) != 0) return 10;
+    }
+
+    /* P19: flash_every=8 cadence over 1000 turns */
+    wf_destroy(&e);
+    if (wf_init(&e, 1072, 1448, 8) != 0) return 11;
+    for (uint32_t p = 0; p < 8; p++) { tmp[0] = (uint8_t)p; wf_prefetch_put(&e, p, tmp, WF_WFM_DU4); }
+    int flashes = 0;
+    for (int i = 0; i < 1000; i++) {
+        if (!wf_jump_page(&e, (uint32_t)(i & 7), &wfm)) return 12;
+        if (wfm == WF_WFM_GC16) flashes++;
+    }
+    if (flashes != 125) return 13;
+
+    wf_destroy(&e);
+    free(tmp);
+    puts("WEREAD_PROPS_OK");
+    return 0;
+}
+"""
+    eng_dir = os.path.join(REPO, "src", "weread-arch")
+    eng_c = os.path.join(eng_dir, "weread_fast_engine.c")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "wf_prop.c")
+        exe = os.path.join(td, "wf_prop")
+        with open(src, "w") as f:
+            f.write(c_src)
+        rc = subprocess.run(["gcc", "-O2", "-Wall", "-Werror", "-I", eng_dir, src, eng_c, "-o", exe]).returncode
+        if rc != 0:
+            prop(False, "P17-P19: compile weread_fast_engine property oracle")
+            return
+        res = subprocess.run([exe], capture_output=True, text=True)
+        prop(res.returncode == 0 and "WEREAD_PROPS_OK" in res.stdout,
+             "P17-P19: WeRead native engine (5k cache ops 0 stale/evict + 2k multi-rect tile enclosure + 1k flash_every=8 cadence)")
+
+
 if __name__ == "__main__":
-    print("== VeraDroid Mini Property-Based Test Suite (v4.1 - v4.9) ==")
+    print("== VeraDroid Mini Property-Based Test Suite (v4.1 - v5.0) ==")
     test_c_oracles()
     test_segment_service_property()
     test_safety_random_traces()
     test_historical_bug_invariants()
     test_vdshim_blocker_and_prio_properties()
+    test_weread_native_engine_properties()
     print(f"\nProperty Tests Summary: fails={fails}")
     sys.exit(1 if fails else 0)
