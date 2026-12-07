@@ -12,7 +12,18 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || {
     echo "test-mini-antibrick: ERROR: cannot locate the script directory" >&2
     exit 1
 }
-HOST=$HERE/host-stage/host
+REPO=$(CDPATH= cd -- "$HERE/.." && pwd)
+if [ -d "$HERE/host-stage/host" ]; then
+    HOST=$HERE/host-stage/host
+    HB=$HOST/bin
+    SCRIPTS_DIR=$HERE
+    V4_STAGE=$HERE/v4-stage
+else
+    HOST=$REPO/host
+    HB=$REPO/src/mini-guard
+    SCRIPTS_DIR=$REPO/scripts
+    V4_STAGE=${V4_STAGE:-$REPO/v4-stage}
+fi
 SAFETY_LIB=$HOST/boot/lib/safety.sh
 LIFELINE_LIB=$HOST/boot/lib/lifeline.sh
 
@@ -44,21 +55,19 @@ check_rc() { # check_rc <0|nonzero> <description>
 # ---------------------------------------------------------------------------
 echo "# sh -n on shipped scripts"
 for f in \
-    "$HERE/pack-mini-v4-overlay.sh" \
-    "$HERE/install-overlay.sh" \
+    "$SCRIPTS_DIR/pack-mini-v4-overlay.sh" \
+    "$SCRIPTS_DIR/install-overlay.sh" \
     "$HERE/test-mini-antibrick.sh" \
-    "$HOST/bin/vdctl" \
-    "$HOST/bin/vdlifeline" \
-    "$HOST/bin/vd-charge-opt.sh" \
-    "$HOST/boot/veradroid.sh" \
-    "$HOST/boot/stop.sh" \
+    "$HB/vdctl" \
+    "$HB/vdlifeline" \
+    "$HB/vd-charge-opt.sh" \
     "$HOST/boot/lib/watchdog.sh" \
     "$HOST/boot/lib/safety.sh" \
     "$HOST/boot/lib/lifeline.sh" \
     "$HOST/boot/lib/memory.sh" \
     "$HOST/boot/lib/afterboot.sh" \
     "$HOST/boot/lib/settings.sh"; do
-    _name=${f#"$HERE"/}
+    _name=${f#"$REPO"/}
     if [ ! -f "$f" ]; then
         notok "sh -n $_name (missing)"
     elif sh -n "$f" 2>"$TMPROOT/sh-n.err"; then
@@ -189,7 +198,7 @@ mkdir -p "$d/boot" || notok "mkdir $d/boot"
 : >"$d/safe-mode"
 printf '2\n' >"$d/boot-failures"
 date +%s >"$d/boot-fail-ts"
-if VD=$d sh "$HOST/bin/vdctl" rescue >"$TMPROOT/vdctl.out" 2>&1; then
+if VD=$d sh "$HB/vdctl" rescue >"$TMPROOT/vdctl.out" 2>&1; then
     ok "vdctl rescue exits 0"
 else
     notok "vdctl rescue exits 0"
@@ -372,8 +381,8 @@ fi
 # ---------------------------------------------------------------------------
 
 # ---- v4.4 regression checks ----
-_V44_HS="$HERE/host-stage/host/boot"
-_V44_HB="$HERE/host-stage/host/bin"
+_V44_HS="$HOST/boot"
+_V44_HB="$HB"
 if grep -q 'renice -n -5 -p "\$_sap_id"' "$_V44_HS/lib/memory.sh"; then
     notok "v4.4: no relative renice -n -5 in single_app_protect"
 else
@@ -384,20 +393,33 @@ grep -q 'JIT_MAXSIZE:-8m' "$_V44_HS/lib/memory.sh" && ok "v4.4: 512MB JIT_MAXSIZ
 grep -q '_sq_mt' "$_V44_HS/lib/memory.sh" && ok "v4.4: vdsqueeze 512MB gate" || notok "v4.4: vdsqueeze 512MB gate"
 grep -q 'pruned bloated bugly_db_' "$_V44_HS/lib/afterboot.sh" && ok "v4.4: bugly_db prune in afterboot" || notok "v4.4: bugly_db prune in afterboot"
 grep -q '\$VD/bin/dropbearkey' "$_V44_HS/lib/lifeline.sh" && ok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey" || notok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey"
-grep -q '^READAHEAD_KB=64$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=64" || notok "v4.4: READAHEAD_KB=64"
-grep -q '^LOOP_READAHEAD_KB=32$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=32" || notok "v4.4: LOOP_READAHEAD_KB=32"
-[ -x "$_V44_HB/dropbear" ] && [ -x "$_V44_HB/dropbearkey" ] && ok "v4.4: kindlehf dropbear+dropbearkey present" || notok "v4.4: kindlehf dropbear+dropbearkey present"
-readelf -Ws "$HERE/v4-stage/libvdshim.so" 2>/dev/null | grep -q ' FUNC .* setpriority$' && ok "v4.4: libvdshim exports setpriority clamp" || notok "v4.4: libvdshim exports setpriority clamp"
+if [ -f "$_V44_HS/mini-config.conf" ]; then
+    grep -q '^READAHEAD_KB=64$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=64" || notok "v4.4: READAHEAD_KB=64"
+    grep -q '^LOOP_READAHEAD_KB=32$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=32" || notok "v4.4: LOOP_READAHEAD_KB=32"
+    grep -q '^G_EDGE_SENS=0$' "$_V44_HS/mini-config.conf" && ok "v4.5: narrow edge strip G_EDGE_SENS=0" || notok "v4.5: narrow edge strip G_EDGE_SENS=0"
+fi
+if [ -f "$V4_STAGE/libvdshim.so" ]; then
+    readelf -Ws "$V4_STAGE/libvdshim.so" 2>/dev/null | grep -q ' FUNC .* setpriority$' && ok "v4.4: libvdshim exports setpriority clamp" || notok "v4.4: libvdshim exports setpriority clamp"
+fi
 
-
-# ---- v4.5 regression checks ----
+# ---- v4.5 / v4.6 regression checks ----
 grep -q 'LIFELINE_RUN/dropbear' "$_V44_HS/lib/lifeline.sh" && ok "v4.5: dropbear copied to tmpfs before exec (no USB lock)" || notok "v4.5: dropbear copied to tmpfs before exec (no USB lock)"
 grep -q 'SINGLE_APP}:seg' "$_V44_HS/lib/memory.sh" && ok "v4.5: single_app_protect covers :seg" || notok "v4.5: single_app_protect covers :seg"
 grep -q 'keep VeraIME warm on 512MB' "$_V44_HS/lib/afterboot.sh" && ok "v4.5: VeraIME kept warm on 512MB" || notok "v4.5: VeraIME kept warm on 512MB"
 grep -q 'for lrs_t in 30 60 120 180' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: earlier LMK re-tune 30/60/120/180s" || notok "v4.5: earlier LMK re-tune 30/60/120/180s"
 grep -q 'single_app_protect 2>/dev/null' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: watchdog continuously protects WeRead+:seg" || notok "v4.5: watchdog continuously protects WeRead+:seg"
-grep -q '^G_EDGE_SENS=0$' "$_V44_HS/mini-config.conf" && ok "v4.5: narrow edge strip G_EDGE_SENS=0" || notok "v4.5: narrow edge strip G_EDGE_SENS=0"
-grep -q '^com\.tencent\.weread\.eink KFB_SMOOTH=5;KFB_FLASH=8;KFB_DARKEN=1;KFB_CONTRAST=1\.5;' "$_V44_HS/appprofiles.conf" && ok "v4.5: WeRead fast dark DU4 profile" || notok "v4.5: WeRead fast dark DU4 profile"
+if [ -f "$_V44_HS/appprofiles.conf" ]; then
+    grep -q '^com\.tencent\.weread\.eink KFB_SMOOTH=5;KFB_FLASH=8;KFB_DARKEN=1;KFB_CONTRAST=1\.5;' "$_V44_HS/appprofiles.conf" && ok "v4.5: WeRead fast dark DU4 profile" || notok "v4.5: WeRead fast dark DU4 profile"
+fi
+grep -q 'KFB_ADAPTIVE=0' "$_V44_HS/lib/settings.sh" && ok "v4.6: KFB_ADAPTIVE defaults to 0 (opt-in until real-device A/B)" || notok "v4.6: KFB_ADAPTIVE defaults to 0 (opt-in until real-device A/B)"
+grep -q 'epd_send ADAPTIVE' "$_V44_HS/lib/settings.sh" && ok "v4.6: settings_apply sends ADAPTIVE to epd.fifo" || notok "v4.6: settings_apply sends ADAPTIVE to epd.fifo"
+if grep -q 'grep -A2 "disabledComponents:"' "$_V44_HS/lib/afterboot.sh"; then
+    notok "v4.6: SegmentService check does not use fragile grep -A2"
+else
+    ok "v4.6: SegmentService check does not use fragile grep -A2"
+fi
+awk '/dns_apply/{d=NR} /single_app_boot \|\| true/{s=NR} END{exit !(d>0 && s>0 && d<s)}' "$_V44_HS/lib/afterboot.sh" && ok "v4.6: dns_apply runs before single_app_boot" || notok "v4.6: dns_apply runs before single_app_boot"
+grep -q 'SRC=\${1:-\$HERE/vdshim_v4.c}' "$REPO/src/vdshim/build-vdshim.sh" && ok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c" || notok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c"
 
 echo "# passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

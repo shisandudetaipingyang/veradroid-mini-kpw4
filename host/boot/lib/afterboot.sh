@@ -414,7 +414,7 @@ single_app_boot() {
     if type appslim_apply >/dev/null 2>&1 && grep -q "^$SINGLE_APP " "${APPSLIM_CONF:-$VD/boot/appslim.conf}" 2>/dev/null; then
         appslim_apply "$SINGLE_APP" prelaunch || true
     fi
-    [ "$SINGLE_APP" = "com.tencent.weread.eink" ] && adb_sh 'dumpsys package com.tencent.weread.eink 2>/dev/null | grep -A2 "disabledComponents:" | grep -q "SegmentService" && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 || true'
+    [ "$SINGLE_APP" = "com.tencent.weread.eink" ] && adb_sh 'dumpsys package com.tencent.weread.eink 2>/dev/null | awk "/disabledComponents:/{f=1;next} f && /^[^ ]/{f=0} f && /SegmentService/{exit 0} END{exit 1}" && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 || true'
     if [ "${SINGLE_APP_AUDIO:-1}" != 1 ]; then
         adb_sh 'stop audioserver; stop mediaserver; stop drmserver' >/dev/null 2>&1 || true
     fi
@@ -922,12 +922,12 @@ RDME
         fi
     fi
     [ -n "$AB_ONCE" ] && [ -n "$ABV" ] && echo "$ABV" > $ABM
+    # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
+    dns_apply
     single_app_boot || true
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
     weread_speed_aot || true
-    # 可选 DNS：settings.conf 里的 DNS_MODE 在开机后重新应用到 netd（DHCP 会把它改回自动）
-    dns_apply
     # 12 / 24 小时制跟 Kindle（tz.sh；值没变就不写）
     type time_format_apply >/dev/null 2>&1 && time_format_apply
     type tz_sync_live >/dev/null 2>&1 && tz_sync_live       # 开机前按偏移猜的时区，后台已经查到准确名字时换掉

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Cross-compile patched veradroid-epd and veradroid-input (armhf static) to out/adaptive-v1/.
-# Usage: FBINK_DIR=/root/vdremote/deps/FBInk sh wsl/build-adaptive.sh
+# Usage: VD_ROOT=<veradroid-source-root> FBINK_DIR=/root/vdremote/deps/FBInk sh scripts/build-adaptive.sh
 # Outputs: out/adaptive-v1/veradroid-epd, out/adaptive-v1/veradroid-input, SHA256SUMS.
 set -eu
 
@@ -35,6 +35,8 @@ sh "$REPO/patch/patch-adaptive-vinput.sh" "$T"
     "$T/input/vinput.c" -lm \
     -o "$OUT/veradroid-input"
 
+grep -aq 'adapt_skip=' "$OUT/veradroid-epd" || { echo "ERROR: veradroid-epd missing adapt_skip marker" >&2; exit 1; }
+grep -aq 'VEL %d' "$OUT/veradroid-input" || { echo "ERROR: veradroid-input missing VEL marker" >&2; exit 1; }
 (cd "$OUT" && sha256sum veradroid-epd veradroid-input > SHA256SUMS)
 ls -lh "$OUT/veradroid-epd" "$OUT/veradroid-input"
 file "$OUT/veradroid-epd" "$OUT/veradroid-input"
