@@ -63,6 +63,7 @@ command -v gzip >/dev/null 2>&1 || die "gzip not found"
 for f in \
     "$V4/vdsqueeze" \
     "$V4/veradroid-epd" \
+    "$V4/veradroid-input" \
     "$V4/libvdshim.so" \
     "$HB/vdctl" \
     "$HB/vdlifeline" \
@@ -87,6 +88,13 @@ done
 # The packaged shim must be the v4 build (status string is unique to it).
 if ! grep -aq 'font_cache_mb=' "$V4/libvdshim.so"; then
     die "$V4/libvdshim.so does not look like the v4 build (font_cache_mb tag missing)"
+fi
+# The packaged display/input binaries must include the v4.6 adaptive refresh patches.
+if ! grep -aq 'adapt_skip=' "$V4/veradroid-epd"; then
+    die "$V4/veradroid-epd does not look like the v4.6 adaptive build (adapt_skip tag missing)"
+fi
+if ! grep -aq 'VEL %d' "$V4/veradroid-input"; then
+    die "$V4/veradroid-input does not look like the v4.6 adaptive build (VEL marker missing)"
 fi
 # Stale host-script guard: these markers only exist after the v4 patches.
 grep -q 'vdsqueeze' "$HS/lib/memory.sh" || die "$HS/lib/memory.sh is not the v4 build (vdsqueeze marker missing)"
@@ -129,6 +137,7 @@ mkdir -p "$ROOT/bin" "$ROOT/boot/lib" || die "cannot create $ROOT"
 
 cp "$V4/vdsqueeze"          "$ROOT/bin/vdsqueeze"          || die "copy vdsqueeze"
 cp "$V4/veradroid-epd"      "$ROOT/bin/veradroid-epd"      || die "copy veradroid-epd"
+cp "$V4/veradroid-input"    "$ROOT/bin/veradroid-input"    || die "copy veradroid-input"
 cp "$V4/libvdshim.so"       "$ROOT/bin/libvdshim.so"       || die "copy libvdshim.so"
 cp "$HB/vdctl"              "$ROOT/bin/vdctl"              || die "copy vdctl"
 cp "$HB/vdlifeline"         "$ROOT/bin/vdlifeline"         || die "copy vdlifeline"
@@ -148,7 +157,7 @@ cp "$HS/appslim.conf"       "$ROOT/boot/appslim.conf"      || die "copy appslim.
 cp "$HS/mini-config.conf"   "$ROOT/boot/mini-config.conf"  || die "copy mini-config.conf"
 cp "$HERE/install-overlay.sh" "$ROOT/install-overlay.sh"   || die "copy install-overlay.sh"
 
-chmod 0755 "$ROOT/bin/vdsqueeze" "$ROOT/bin/veradroid-epd" "$ROOT/bin/vdctl" \
+chmod 0755 "$ROOT/bin/vdsqueeze" "$ROOT/bin/veradroid-epd" "$ROOT/bin/veradroid-input" "$ROOT/bin/vdctl" \
     "$ROOT/bin/vdlifeline" "$ROOT/bin/vd-charge-opt.sh" "$ROOT/bin/dropbear" "$ROOT/bin/dropbearkey" \
     "$ROOT/boot/veradroid.sh" "$ROOT/boot/stop.sh" \
     "$ROOT/install-overlay.sh" \
@@ -167,6 +176,7 @@ sh -n "$ROOT/install-overlay.sh" || die "sh -n failed: staged install-overlay.sh
     sha256sum \
         bin/vdsqueeze \
         bin/veradroid-epd \
+        bin/veradroid-input \
         bin/libvdshim.so \
         bin/vdctl \
         bin/vdlifeline \
@@ -209,6 +219,7 @@ SUMS_TMP=$SUMS.tmp.$$
         sha256sum \
             v4-stage/vdsqueeze \
             v4-stage/veradroid-epd \
+            v4-stage/veradroid-input \
             v4-stage/libvdshim.so \
             host-stage/host/bin/vdctl \
             host-stage/host/bin/vdlifeline \

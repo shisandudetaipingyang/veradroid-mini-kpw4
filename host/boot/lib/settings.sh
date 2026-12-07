@@ -41,6 +41,7 @@ settings_defaults() {
     KFB_MODE=0             # 显示：刷新方式 0 均衡 1 灰度最准 2 最快 4 DU4 快刷（SET mode 0..4）
     KFB_HOLD=70            # 显示：小于屏幕 3% 的首个变化（按钮高亮）暂缓这么多毫秒，和随后的整页变化合成一次刷新（0 = 不暂缓）
     KFB_SMOOTH=2           # 显示：统一刷新模式（0 自定义 / 1 快速 / 2 均衡 / 3 高清 / 4 极速 A2 / 5 DU4 快刷），经 smooth_apply 映射为 legacy 的 KFB_MODE / KFB_HOLD / KFB_SETTLE / KFB_SCROLLWFM
+    KFB_ADAPTIVE=1         # 显示：自适应刷新调度器 1 开 0 关（离散波形 EMA 自校准 + O(1) 滚动合并 + NEON 行指纹缓存）
     KFB_PWRDOWN=1500       # 显示：阅读态（微信读书 / SINGLE_APP 在前台）EPDC 断电延迟 ms（0 = 每次刷完立刻断电，最大 5000）；减少连续翻页的 EPDC 上电等待
     KFB_NEWWIN=0           # 显示：1 = 换了前台应用后，新应用的第一屏整屏闪刷一次（GC16）
     KFB_ANIM_MODE=0        # 显示：翻页动画 0 关 1 跟随手势 2 左 3 右 4 上 5 下
@@ -437,6 +438,7 @@ settings_apply() {
     epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}
     epd_send HOLD ${KFB_HOLD:-70}
     epd_send_scroll
+    epd_send ADAPTIVE ${KFB_ADAPTIVE:-1}
     # 仅 DNS_MODE 改动时才进容器跑 ndc（避免每次改显示/手势都阻塞命令循环 1–3 秒）
     if [ "$sa_dns_ch" = 1 ] || [ "$DNS_MODE" != "$dns_before" ]; then dns_apply; fi
     # 新键（docs/host-settings.md）：立即生效的部分

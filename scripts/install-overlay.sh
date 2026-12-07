@@ -32,6 +32,7 @@ done
 # source-relative:mode
 FILES="bin/vdsqueeze:0755
 bin/veradroid-epd:0755
+bin/veradroid-input:0755
 bin/libvdshim.so:0644
 bin/vdctl:0755
 bin/vdlifeline:0755
