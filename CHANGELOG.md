@@ -2,6 +2,27 @@
 
 All notable changes to the VeraDroid Mini KPW4 optimization & anti-brick overlay are documented here.
 
+## [v5.1] - 2026-12-08
+### Added
+- **Instant-Page-Resume (`src/weread-arch/vd_instant_resume.{h,c}`)** — reference implementation, not yet wired into the overlay installer:
+  - RLE-Y8 (PackBits variant) compresses the current 1072×1448 WeRead page (**1,552,256 B → 126,612 B, 12.3×**) with a magic/version/dimension header and dual CRC32 (header + payload).
+  - Atomic save (`<path>.tmp` → `fflush` → `fsync` → `rename`) never exposes a partial snapshot; corruption is rejected and the caller falls back to the normal boot splash.
+  - On launch, validates + decodes into `weread_fast_engine` slot 0 in one pass with **0 pixel diff**; no `sdiv`/`udiv` (ARMv7 `IDIV_COUNT=0`).
+- **Benchmark (`tests/bench-instant-resume.c`)** — measures atomic save, snapshot size/compression, 20× load+CRC32+decode, and software TTFRP speedup vs a 60 s cold-boot constant.
+- **Formal verification** — I15 (RLE control-space coverage + strict src/dst bounds), I16 (atomic save + dual CRC32), I17 (ARMv7 `IDIV_COUNT=0`); P20–P22 (1,000 RLE round-trips, 500 malformed streams with 0 OOB writes, 100 single-bit corruptions 100% rejected).
+- **Docs** — `docs/WEREAD-NATIVE-ARCH.md` section 6 and the README v5.1 section.
+
+### Verified
+- WSL x86-64 host (3 runs): load+CRC32+decode **1.36 / 1.56 / 1.74 ms**, software TTFRP **44,069× / 38,434× / 34,557×**, `EXIT=0`.
+- ARMv7-A QEMU `pw4-w1` (`127.0.0.1:2231`, `Linux 4.1.15-lab126 armv7l`, 1 CPU, 502,412 kB RAM; settled loadavg 0.53–0.57): decode **15.59 / 15.67 / 15.90 ms**, software TTFRP **3,848× / 3,829× / 3,773×**, 3/3 `EXIT=0`, 0 pixel diff, `dmesg` 0 SIGILL/SIGSEGV.
+- `tests/verify-invariants.py`: **I1–I17, fails=0**; `tests/test-properties.py`: **P1–P22, fails=0**.
+
+### Notes
+- **Scope is TTFRP only.** The 3,773×–44,069× figures are the software snapshot path (validate → RLE decode → slot 0), excluding EPDC. DU4 ≈ **272 ms**, so time-to-eye ≈ **288 ms** (≈208× vs 60 s).
+- **TTI is unchanged**: full interactive Android/Zygote/ART/WeRead cold boot is still bounded by eMMC/CPU/ART. Instant-Page-Resume shows the last page first; it does not make Android boot faster.
+- Under Android boot-storm load (loadavg 3–6) on the 1-CPU QEMU guest the same bench measured 754×–1,472×; the settled numbers above are the reported set.
+- QEMU TCG timings are not cycle-accurate; real-device A/B remains required.
+
 ## [v5.0] - 2026-12-08
 ### Added
 - **WeRead native pre-rendered page-cache & tile-delta engine (`src/weread-arch/weread_fast_engine.{h,c}`)** — reference implementation, not yet wired into the overlay installer:

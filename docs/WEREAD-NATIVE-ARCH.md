@@ -1,6 +1,6 @@
-# 微信读书原生预渲染页缓存架构（v5.0）
+# 微信读书原生预渲染页缓存架构（v5.0 / v5.1）
 
-> **状态说明**：v5.0 是参考实现与离线验证，`src/weread-arch/` 尚未接入现网 overlay 安装包；现网安装包仍运行 Android 7.1 容器 + VeraDroid 显示桥。本文所有加速倍数均指**软件分发路径**，不包含 EPDC 物理波形时间，详见第 4 节。
+> **状态说明**：v5.0 / v5.1 是参考实现与离线验证，`src/weread-arch/` 尚未接入现网 overlay 安装包；现网安装包仍运行 Android 7.1 容器 + VeraDroid 显示桥。本文所有加速倍数均指**软件分发/快照路径**，不包含 EPDC 物理波形时间，详见第 4 节与第 6.3 节。
 
 ## 1. 旧架构：本地 Android 渲染栈
 
@@ -102,6 +102,9 @@ KPW4 的 i.MX6 EPDC 波形时长由面板与 LUT 固定，软件无法压缩：
 | I12 | 8 槽环形缓存一致性；预取不得换出 `cur_page_id` | 未保护版本可复现“`put 0, jump 0, put 8` 换出当前页”；保护后 125 条 3 步轨迹 0 反例 |
 | I13 | 32×32 脏块位图必须包住所有标记矩形，flush 后原子清零 | 边界/内部矩形全部通过 |
 | I14 | 引擎 RAM ≤ 16 MB；ARMv7 目标文件 `IDIV_COUNT=0` | 11.84 MB，`IDIV_COUNT=0` |
+| I15 | RLE 控制字覆盖 `lit[1..128]` / `run[3..130]`，解码器严格检查 `src_len` / `dst_cap` | 通过 |
+| I16 | `tmp + fsync + rename` 原子保存；头部/载荷双 CRC32 拒绝任意损坏 | 通过 |
+| I17 | `vd_instant_resume.c` ARMv7 Cortex-A9 目标文件 `IDIV_COUNT=0` | 通过 |
 
 ### 5.2 属性测试（`tests/test-properties.py`）
 
@@ -110,34 +113,103 @@ KPW4 的 i.MX6 EPDC 波形时长由面板与 LUT 固定，软件无法压缩：
 | P17 | 随机缓存操作不换出活动页、不产生陈旧命中 | 5,000 次 |
 | P18 | 随机多矩形脏块包围盒 + 重复 flush 幂等 | 2,000 次 |
 | P19 | `flash_every=8` 的 GC16 节奏 | 1,000 次翻页 |
+| P20 | 随机 RLE 往返（全白/全黑/交替/随机 run） | 1,000 次 |
+| P21 | 随机截断/畸形 RLE 流，16 字节 canary 不变（0 越界写） | 500 次 |
+| P22 | 快照单比特损坏被 CRC32 拒绝 | 100 次，100% 拒绝 |
 
 ### 5.3 复现命令
 
 ```sh
-# 基准（WSL/Linux，x86 或 ARM 均可）
+# v5.0 页缓存基准（WSL/Linux，x86 或 ARM 均可）
 gcc -O2 -Wall -Wextra tests/bench-weread-arch.c src/weread-arch/weread_fast_engine.c \
     -o /tmp/bench-weread-arch && /tmp/bench-weread-arch
 
-# 不变量与属性测试
+# v5.1 Instant-Page-Resume 基准（WSL host 或 ARMv7 目标）
+gcc -O2 -Wall -Wextra tests/bench-instant-resume.c \
+    src/weread-arch/vd_instant_resume.c src/weread-arch/weread_fast_engine.c \
+    -o /tmp/bench-instant-resume && /tmp/bench-instant-resume
+
+# 不变量（I1–I17）与属性测试（P1–P22）
 python3 tests/verify-invariants.py
 python3 tests/test-properties.py
 ```
 
-基准通过条件：软件路径加速 ≥ 10,000× 且内存 ≤ 16 MB。当前复测（2026-12-08，WSL x86-64）为 11.84 MB、6.25 ns、333,810×（不同机器会在 329,810×–333,810× 间波动）。
+v5.0 基准通过条件：软件路径加速 ≥ 10,000× 且内存 ≤ 16 MB。当前复测（2026-12-08，WSL x86-64）为 11.84 MB、6.25 ns、333,810×（不同机器会在 329,810×–333,810× 间波动）。
 
-## 6. 边界与后续工作
+v5.1 基准通过条件：软件 TTFRP 加速 ≥ 1,000×、0 像素差、退出码 0。当前复测：WSL x86-64 **1.36–1.74 ms / 34,557×–44,069×**；ARMv7 QEMU `pw4-w1` **15.59–15.90 ms / 3,773×–3,848×**（详见第 6.2 节）。`verify-invariants.py` 为 `fails=0`（I15–I17 全 PROVED），`test-properties.py` 为 `fails=0`（P20–P22 PASS）。
+
+## 6. v5.1：Instant-Page-Resume（RLE-Y8 + CRC32 首屏快照）
+
+v5.1 解决的是“**从点击书库到看见上次那一页**”这段最刺眼的白屏/等待，而不是翻页热路径本身。它把用户退出时的当前页压缩成快照；Kindle 启动时在 Android/Zygote 尚未拉起之前先解出这一页并交给显示桥。
+
+### 6.1 机制
+
+```text
+退出/检查点（Android 仍活着）
+  weread_fast_engine 槽 0 的 1072×1448 Y8 当前页
+        │ vdir_save_snapshot()
+        │  RLE（PackBits 变体）+ 双 CRC32 + 头部
+        ▼
+  <path>.tmp → fflush + fsync → rename(<path>)   （原子替换，永不暴露半文件）
+
+Kindle 启动 t=0（Android init 之前）
+        │ vdir_load_snapshot()
+        │  magic/version/尺寸/头 CRC/载荷 CRC 全部校验
+        │  RLE 解码到 weread_fast_engine 槽 0（0 像素差）
+        ▼
+  MXCFB ioctl → EPDC 波形 → 立即显示“上次那一页”
+  Android/Zygote/WeRead 在后台静默启动；就绪后再接管交互
+```
+
+- **编解码器**：1 字节控制字，`0..127` 表示 1..128 字节字面量，`128..255` 表示 3..130 字节重复；解码器对 `src_len` / `dst_cap` 逐段检查，截断或畸形流直接返回 0，绝不越界（I15）。
+- **完整性**：IEEE 802.3 CRC32（查表实现）同时保护头部与载荷；任一位翻转都会被拒绝，调用方安全回退到普通启动画面（I16）。
+- **原子性**：写 `.tmp` → `fflush` → `fsync` → `rename`；崩溃或断电最多留下 `.tmp`，正式快照保持上一份完整版本（I16）。
+- **无整数除法**：解码、CRC、头部校验均无 `sdiv` / `udiv`；ARMv7 Cortex-A9 目标文件 `IDIV_COUNT=0`（I17）。
+- **相关文件**：`src/weread-arch/vd_instant_resume.{h,c}`、`tests/bench-instant-resume.c`。
+
+### 6.2 实测（2026-12-08）
+
+**WSL x86-64 host**（同源码，`gcc -O2`，3 次）：
+
+| 运行 | 快照 | 原子保存 | 解码+CRC32（20 次均值） | 软件 TTFRP 加速 |
+|---|---:|---:|---:|---:|
+| 1 | 126,612 B（12.3×） | 4.66 ms | **1.36 ms** | **44,069×** |
+| 2 | 同上 | 5.25 ms | **1.56 ms** | **38,434×** |
+| 3 | 同上 | 5.38 ms | **1.74 ms** | **34,557×** |
+
+**ARMv7-A QEMU `pw4-w1`**（`127.0.0.1:2231`，Guest `Linux 4.1.15-lab126 armv7l`，`nproc=1`，`MemTotal 502,412 kB`；等开机负载回落到 loadavg 0.53–0.57 后 3 次干净运行）：
+
+| 运行 | Raw Y8 | 快照 | 原子保存 | 解码+CRC32（20 次均值） | 像素差 | 软件 TTFRP 加速 | 退出 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,552,256 B | 126,612 B（12.3×） | 16.78 ms | **15.59 ms** | 0 | **3848×** | 0 |
+| 2 | 同上 | 同上 | 17.96 ms | **15.67 ms** | 0 | **3829×** | 0 |
+| 3 | 同上 | 同上 | 17.16 ms | **15.90 ms** | 0 | **3773×** | 0 |
+
+- 3/3 输出 `BENCH_INSTANT_RESUME_OK`、`EXIT=0`；`dmesg` 扫描 0 条 SIGILL/SIGSEGV。
+- 开机风暴期（1 核 Guest，loadavg 3–6）的对照运行为 **839× / 1472× / 754×**，属调度噪声，不纳入本节口径。
+
+### 6.3 硬件 vs 软件边界（必须区分）
+
+1. **TTFRP（首屏可读）**：快照校验 + 解码到 Y8 槽约 **15.6–15.9 ms**（ARMv7 QEMU），相对 60 s 冷启动常量是 **3,773×–3,848×**。该倍数只覆盖**软件快照路径**。
+2. **EPDC 波形**：解码完成后，把这一页真正刷到墨水屏仍需面板波形；DU4 ≈ **272 ms**。因此“到眼睛可见”约 **288 ms**，相对 60 s 冷启动约 **208×**——仍是数量级提升，但不能把 3,773× 说成端到端。
+3. **TTI（完整可交互）**：Android/Zygote/ART/系统服务/微信读书的完整冷启动**没有被加速**，仍由 eMMC、单核 CPU 与 ART 决定。Instant-Page-Resume 的价值是“先给你看那一页”，不是“让 Android 变快”。
+4. **非周期精确**：QEMU TCG 的绝对毫秒数不能外推为真机 Cortex-A9 的精确值；真机 A/B 仍是发布前必做项。
+
+## 7. 边界与后续工作
 
 1. **引擎是“页仓库”，不是渲染器**：它需要外部提供预光栅化的 Y8 页。来源可以是原生文本渲染器，也可以是宿主/服务端预取；排版、分页、字体度量仍要另做。
 2. **“Zero-Android”只覆盖翻页热路径**：书城、登录、网络、输入法、菜单等仍需运行时；现网安装包仍是 Android 7.1 容器，不能把本文理解为“已完全去 Android”。
 3. **图像页需要波形分类**：文本用 DU4，图片/漫画应回退 GL16/REAGL，否则灰阶与残影不可接受。
 4. **失效路径要完整**：字号、主题、字体、旋转变化必须触发 `wf_invalidate_all()`；8 槽窗口之外的远跳会 miss，需要上层补页。
-5. **尚未接入发布包**：v5.0 目前是参考实现 + 离线基准 + 形式化验证；接入 overlay、真机 A/B 与残影验收是下一步，不在本版本宣称范围内。
+5. **尚未接入发布包**：v5.0 / v5.1 目前是参考实现 + 离线基准 + 形式化验证；接入 overlay、真机 A/B 与残影验收是下一步，不在本版本宣称范围内。v5.1 的“先显示上次页面”还需要启动器在 Android init 前调用 `vdir_load_snapshot()`，该接线同样未进入现网包。
 
-## 7. 相关文件
+## 8. 相关文件
 
 - `src/weread-arch/weread_fast_engine.h` / `.c` — 8 槽页缓存与 32×32 脏块引擎
+- `src/weread-arch/vd_instant_resume.h` / `.c` — v5.1 RLE-Y8 + CRC32 首屏快照引擎
 - `tests/bench-weread-arch.c` — 新旧软件路径 A/B 基准
-- `tests/verify-invariants.py` — I12–I14 证明与反例复现
-- `tests/test-properties.py` — P17–P19 属性测试
+- `tests/bench-instant-resume.c` — v5.1 快照保存/解码/TTFRP 基准
+- `tests/verify-invariants.py` — I12–I17 证明与反例复现
+- `tests/test-properties.py` — P17–P22 属性测试
 - `docs/ADAPTIVE-REFRESH.md` — EPDC 波形预算、EMA 自校准与 v4.6 自适应刷新
 - `docs/ARCHITECTURE.md` — 现网五层优化架构

@@ -1,16 +1,27 @@
-# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v5.0)
+# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v5.1)
 
 [![Release](https://img.shields.io/github/v/release/shisandudetaipingyang/veradroid-mini-kpw4)](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases)
 [![Tests](https://img.shields.io/badge/tests-59%2B70%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-blue.svg)](LICENSE)
 
-本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v5.0），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
+本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v5.1），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
 
-> 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，**v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)，**v5.0 原生预渲染页缓存架构** 详见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md)。
+> 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，**v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)，**v5.0 原生预渲染页缓存架构** 与 **v5.1 Instant-Page-Resume 首屏快照** 详见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md)。
 
 ![VeraDroid Mini KPW4 技术路线图](docs/architecture-roadmap.jpg)
 
 ---
+
+## v5.1 新增：Instant-Page-Resume 首屏快照（参考实现）
+
+> 状态：同样是**参考实现 + 离线基准 + 形式化验证**，尚未接入现网 overlay。完整设计与硬件边界见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md) 第 6 节。
+
+- **先显示“上次那一页”**：`src/weread-arch/vd_instant_resume.{h,c}` 在退出时把 1072×1448 Y8 当前页做 **RLE 压缩 + 双 CRC32** 写入 `<path>.tmp`，`fsync` 后 `rename` 原子替换；启动时在 Android init 之前校验并解码到 `weread_fast_engine` 槽 0，立即提交给显示桥，Android/Zygote/微信读书在后台静默启动。
+- **实测（2026-12-08）**：
+  - WSL x86-64：快照 **126,612 B（12.3×）**，解码+CRC32 **1.36–1.74 ms**，软件 TTFRP **34,557×–44,069×**（3/3 `EXIT=0`）；
+  - ARMv7-A QEMU `pw4-w1`（`127.0.0.1:2231`，Guest `Linux 4.1.15-lab126 armv7l`）：解码+CRC32 **15.59–15.90 ms**，软件 TTFRP **3,773×–3,848×**，3/3 `EXIT=0`、0 像素差、0 SIGILL/SIGSEGV。
+- **形式化验证**：新增 I15–I17（RLE 边界、原子保存 + 双 CRC32、ARMv7 `IDIV_COUNT=0`）与 P20–P22（1,000 次 RLE 往返、500 次畸形流 0 越界、100 次单比特损坏 100% 拒绝），全部通过。
+- **诚实边界**：3,773×/44,069× 是**软件快照解码路径**，不含 EPDC 波形。DU4 ≈ **272 ms**，因此“到眼睛可见”约 **288 ms**（相对 60 s 冷启动约 **208×**）。**完整可交互 Android/Zygote 冷启动（TTI）没有被加速**，仍受 eMMC/CPU/ART 约束；本机制只负责“先给你看那一页”。
 
 ## v5.0 新增：微信读书原生预渲染页缓存引擎（参考实现）
 
@@ -59,7 +70,7 @@
 ├── docs/                # 技术路线、自适应刷新与原生页缓存架构文档
 ├── src/
 │   ├── vdshim/          # libvdshim.so 源码、生成器、Bionic ABI 头文件与构建脚本
-│   ├── weread-arch/     # v5.0 8 槽预渲染页缓存 + 32×32 脏块引擎（参考实现）
+│   ├── weread-arch/     # v5.0 8 槽预渲染页缓存 + v5.1 Instant-Page-Resume 首屏快照（参考实现）
 │   └── mini-guard/      # vdctl、vdlifeline、充电优化脚本与书库入口
 ├── host/boot/lib/       # 宿主脚本（memory/afterboot/lifeline/watchdog/settings/safety）
 ├── patch/               # 针对上游树的幂等补丁脚本与 diff
@@ -67,7 +78,7 @@
 ├── tests/               # 59 项离线防变砖单测 + 基准 + 不变量/属性验证
 ├── LICENSE              # Apache-2.0 协议
 ├── THIRD_PARTY_LICENSES.md # 上游与第三方组件许可证说明
-├── CHANGELOG.md         # v4.1 → v5.0 完整变更日志
+├── CHANGELOG.md         # v4.1 → v5.1 完整变更日志
 └── CONTRIBUTING.md      # 贡献与代码规范
 ```
 

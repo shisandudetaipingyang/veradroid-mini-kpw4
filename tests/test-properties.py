@@ -515,13 +515,116 @@ int main(void)
              "P17-P19: WeRead native engine (5k cache ops 0 stale/evict + 2k multi-rect tile enclosure + 1k flash_every=8 cadence)")
 
 
+def test_instant_resume_properties():
+    """Properties P20-P22: Compiled C property fuzzing against real vd_instant_resume.c."""
+    c_src = r"""
+#include "vd_instant_resume.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void)
+{
+    srand(20261209);
+    /* P20: 1000 random RLE round-trips (all-white, all-black, alternating, random runs) */
+    uint8_t raw[4096], enc[4608], dec[4096];
+    for (int t = 0; t < 1000; t++) {
+        size_t len = 1u + (size_t)(rand() % 4096);
+        int mode = t % 4;
+        if (mode == 0) memset(raw, 255, len);
+        else if (mode == 1) for (size_t i = 0; i < len; i++) raw[i] = (uint8_t)(i & 1 ? 0 : 255);
+        else if (mode == 2) {
+            size_t i = 0;
+            while (i < len) {
+                uint8_t v = (uint8_t)(rand() & 255);
+                size_t rl = 1u + (size_t)(rand() % 260);
+                if (i + rl > len) rl = len - i;
+                memset(raw + i, v, rl);
+                i += rl;
+            }
+        } else for (size_t i = 0; i < len; i++) raw[i] = (uint8_t)(rand() & 255);
+
+        size_t el = vdir_rle_encode(raw, len, enc, sizeof(enc));
+        if (el == 0) return 1;
+        size_t dl = vdir_rle_decode(enc, el, dec, len);
+        if (dl != len || memcmp(raw, dec, len) != 0) return 2;
+    }
+
+    /* P21: 500 random truncated/fuzzed RLE buffers -> 0 OOB writes (canary intact) */
+    uint8_t guarded[256 + 16];
+    for (int t = 0; t < 500; t++) {
+        size_t fl = (size_t)(rand() % 200);
+        for (size_t i = 0; i < fl; i++) enc[i] = (uint8_t)(rand() & 255);
+        memset(guarded, 0xA5, sizeof(guarded));
+        (void)vdir_rle_decode(enc, fl, guarded, 256);
+        for (int k = 0; k < 16; k++) if (guarded[256 + k] != 0xA5) return 3;
+    }
+
+    /* P22: 100 random single-bit corruptions of saved snapshot -> 100% rejected by CRC32 */
+    const char *p = "/tmp/vdir_prop_snap.vds5";
+    struct wf_engine eng;
+    if (wf_init(&eng, 64, 64, 8) != 0) return 4;
+    for (size_t i = 0; i < 4096; i++) raw[i] = (uint8_t)((i * 13u) & 255u);
+    if (vdir_save_snapshot(p, 64, 64, 7, WF_WFM_DU4, raw) != 0) return 5;
+
+    FILE *fp = fopen(p, "rb");
+    if (!fp) return 6;
+    fseek(fp, 0, SEEK_END);
+    long fsz = ftell(fp);
+    rewind(fp);
+    uint8_t *orig = (uint8_t *)malloc((size_t)fsz);
+    if (!orig || fread(orig, 1, (size_t)fsz, fp) != (size_t)fsz) return 7;
+    fclose(fp);
+
+    uint8_t wfm = 0;
+    for (int t = 0; t < 100; t++) {
+        long off = rand() % fsz;
+        uint8_t bit = (uint8_t)(1u << (rand() & 7));
+        orig[off] ^= bit;
+        FILE *fw = fopen(p, "wb");
+        if (!fw) return 8;
+        fwrite(orig, 1, (size_t)fsz, fw);
+        fclose(fw);
+        int rc = vdir_load_snapshot(p, &eng, &wfm);
+        orig[off] ^= bit;
+        if (rc == 0) return 9; /* corruption MUST be rejected! */
+    }
+    free(orig);
+    unlink(p);
+    wf_destroy(&eng);
+    puts("VDIR_PROPS_OK");
+    return 0;
+}
+"""
+    eng_dir = os.path.join(REPO, "src", "weread-arch")
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "vdir_prop.c")
+        exe = os.path.join(td, "vdir_prop")
+        with open(src, "w") as f:
+            f.write(c_src)
+        rc = subprocess.run([
+            "gcc", "-O2", "-Wall", "-Werror", "-I", eng_dir, src,
+            os.path.join(eng_dir, "vd_instant_resume.c"),
+            os.path.join(eng_dir, "weread_fast_engine.c"),
+            "-o", exe
+        ]).returncode
+        if rc != 0:
+            prop(False, "P20-P22: compile vd_instant_resume property oracle")
+            return
+        res = subprocess.run([exe], capture_output=True, text=True)
+        prop(res.returncode == 0 and "VDIR_PROPS_OK" in res.stdout,
+             "P20-P22: Instant-Resume (1k RLE round-trips + 500 fuzz 0 OOB + 100 1-bit corruptions 100% rejected)")
+
+
 if __name__ == "__main__":
-    print("== VeraDroid Mini Property-Based Test Suite (v4.1 - v5.0) ==")
+    print("== VeraDroid Mini Property-Based Test Suite (v4.1 - v5.1) ==")
     test_c_oracles()
     test_segment_service_property()
     test_safety_random_traces()
     test_historical_bug_invariants()
     test_vdshim_blocker_and_prio_properties()
     test_weread_native_engine_properties()
+    test_instant_resume_properties()
     print(f"\nProperty Tests Summary: fails={fails}")
     sys.exit(1 if fails else 0)

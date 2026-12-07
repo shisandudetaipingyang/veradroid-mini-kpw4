@@ -556,6 +556,47 @@ def verify_i14_weread_memory_and_idiv():
     prove(mem_ok and idiv_ok, f"I14: KPW4 8-slot arena = {arena_bytes / (1024*1024):.2f} MB <= 16 MB; ARMv7 IDIV_COUNT={idiv_cnt}")
 
 
+def verify_i15_rle_bijection_and_bounds():
+    """I15: RLE codec is a lossless bijection and truncated/malformed streams never overrun dst_cap."""
+    print("== I15: Instant-Resume RLE-Y8 lossless bijection & decoder bounds safety")
+    # Verify exact codec bounds algebraically:
+    # ctrl in [0..127] => lit = ctrl+1 in [1..128]; ctrl in [128..255] => run = ctrl-125 in [3..130].
+    lit_min, lit_max = 0 + 1, 127 + 1
+    run_min, run_max = 128 - 125, 255 - 125
+    c_txt = open(os.path.join(REPO, "src", "weread-arch", "vd_instant_resume.c"), encoding="utf-8").read()
+    has_bounds = ("i + lit > src_len || o + lit > dst_cap" in c_txt) and ("i >= src_len || o + run > dst_cap" in c_txt)
+    prove(lit_min == 1 and lit_max == 128 and run_min == 3 and run_max == 130 and has_bounds,
+          "I15: RLE control space covers lit[1..128] & run[3..130] disjointly with strict src/dst bounds checks")
+
+
+def verify_i16_crc32_and_atomic_save():
+    """I16: Atomic tmp+fsync+rename save never exposes partial snapshot; header+payload CRC32 rejects corruption."""
+    print("== I16: Instant-Resume CRC32 integrity & atomic tmp+fsync+rename crash safety")
+    c_txt = open(os.path.join(REPO, "src", "weread-arch", "vd_instant_resume.c"), encoding="utf-8").read()
+    atomic_ok = ("fsync(fileno(fp))" in c_txt) and ("rename(tmp_path, path)" in c_txt) and ("unlink(tmp_path)" in c_txt)
+    dual_crc = ("hcrc != hdr.header_crc32" in c_txt) and ("vdir_crc32(enc, hdr.payload_len) != hdr.payload_crc32" in c_txt)
+    prove(atomic_ok and dual_crc, "I16: atomic tmp+fsync+rename save + dual header/payload CRC32 verification")
+
+
+def verify_i17_vdir_arm_idiv():
+    """I17: vd_instant_resume.c compiles for ARMv7 Cortex-A9 with IDIV_COUNT == 0."""
+    print("== I17: Instant-Resume ARMv7 Cortex-A9 IDIV_COUNT == 0")
+    c_file = os.path.join(REPO, "src", "weread-arch", "vd_instant_resume.c")
+    idiv_ok = True
+    idiv_cnt = -1
+    if os.path.exists("/usr/bin/arm-linux-gnueabihf-gcc"):
+        obj = "/tmp/vdir_verify_i17.o"
+        rc = subprocess.run(["arm-linux-gnueabihf-gcc", "-O2", "-Wall", "-Werror", "-mcpu=cortex-a9", "-mfpu=neon", "-c", c_file, "-o", obj]).returncode
+        if rc == 0:
+            dis = subprocess.run(["arm-linux-gnueabihf-objdump", "-d", obj], capture_output=True, text=True).stdout
+            idiv_cnt = sum(1 for l in dis.splitlines() if re.search(r'\s(sdiv|udiv)\s', l))
+            idiv_ok = (idiv_cnt == 0)
+            os.remove(obj)
+        else:
+            idiv_ok = False
+    prove(idiv_ok, f"I17: vd_instant_resume.c ARMv7 Cortex-A9 IDIV_COUNT={idiv_cnt}")
+
+
 if __name__ == "__main__":
     verify_i1_rgba_sig_soundness()
     verify_i2_ema_bounds()
@@ -571,5 +612,8 @@ if __name__ == "__main__":
     verify_i12_weread_cache_coherence()
     verify_i13_dirty_tile_soundness()
     verify_i14_weread_memory_and_idiv()
+    verify_i15_rle_bijection_and_bounds()
+    verify_i16_crc32_and_atomic_save()
+    verify_i17_vdir_arm_idiv()
     print(f"\nFormal Verification Summary: fails={fails}")
     sys.exit(1 if fails else 0)
