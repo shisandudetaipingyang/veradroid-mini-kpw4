@@ -458,7 +458,7 @@ net_guard_tick() {
     [ -n "$_ng_ip" ] || { NET_GUARD_SIG=noip; return 0; }
     _ng_hn_ok=1
     if [ -e "$X/hostnet" ]; then
-        grep -q '^ip=' "$X/hostnet" 2>/dev/null && grep -q '^dns=' "$X/hostnet" 2>/dev/null || _ng_hn_ok=0
+        grep -qE '^(addr|ip)=' "$X/hostnet" 2>/dev/null && grep -q '^dns=' "$X/hostnet" 2>/dev/null || _ng_hn_ok=0
     elif [ ! -c /dev/net/tun ]; then
         _ng_hn_ok=0
     fi

@@ -419,6 +419,10 @@ awk '/dns_apply/{d=NR} /single_app_boot \|\| true/{s=NR} END{exit !(d>0 && s>0 &
 grep -q 'SRC=\${1:-\$HERE/vdshim_v4.c}' "$REPO/src/vdshim/build-vdshim.sh" && ok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c" || notok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c"
 grep -q '_sup_budget_ok epd' "$_V44_HS/lib/watchdog.sh" && ok "v4.8: zero-freeze sliding-window epd supervision" || notok "v4.8: zero-freeze sliding-window epd supervision"
 grep -q 'net_guard_tick()' "$_V44_HS/lib/watchdog.sh" && ok "v4.8: self-healing net_guard_tick present" || notok "v4.8: self-healing net_guard_tick present"
+grep -q "grep -qE '\^(addr|ip)='" "$_V44_HS/lib/watchdog.sh" && ok "v5.7: net_guard_tick matches addr= and ip= (no 21s DNS storm)" || notok "v5.7: net_guard_tick matches addr= and ip= (no 21s DNS storm)"
+grep -q '请勿操作 kindle，请勿拔掉充电器，正在优化中！' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: charging optimization screen banner present" || notok "v5.7: charging optimization screen banner present"
+grep -q 'epd_send ADAPTIVE' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: after_boot pushes ADAPTIVE on every boot" || notok "v5.7: after_boot pushes ADAPTIVE on every boot"
+grep -q '\.vd-bootblock\.done' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: bootblock cached to skip 56s app_process storm" || notok "v5.7: bootblock cached to skip 56s app_process storm"
 
 echo "# passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

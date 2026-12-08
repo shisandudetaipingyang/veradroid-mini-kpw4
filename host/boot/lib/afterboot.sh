@@ -502,7 +502,6 @@ is_charging_now() {
 # Runs at most once per session AND at most once per 24h ($SYS/data/.weread-profile-aot.ts),
 # ONLY while charging AND (screensaver active OR >=180s after boot with no recent reading input).
 weread_profile_aot_tick() {
-    [ "${APP_COMPILE:-auto}" = off ] && return 0
     [ "${WEREAD_AUTO_AOT:-0}" = 1 ] || return 0
     [ -f "$W/weread.profile.aot.done" ] && return 0
     [ -f "$W/booted" ] || return 0
@@ -528,13 +527,8 @@ weread_profile_aot_tick() {
     else
         _wa_b=$(cat "$W/booted" 2>/dev/null | tr -cd '0-9')
         _wa_up=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
-        if [ -n "$_wa_b" ] && [ $((_wa_up - _wa_b)) -ge 180 ] 2>/dev/null; then
-            _wa_idle_ok=1
-            if [ -f "$W/lastinput" ]; then
-                _wa_li=$(cat "$W/lastinput" 2>/dev/null | tr -cd '0-9')
-                [ -n "$_wa_li" ] && [ $((_wa_up - _wa_li)) -lt 60 ] 2>/dev/null && _wa_idle_ok=0
-            fi
-            [ "$_wa_idle_ok" = 1 ] && _wa_ready=1
+        if [ -n "$_wa_b" ] && [ $((_wa_up - _wa_b)) -ge 15 ] 2>/dev/null; then
+            _wa_ready=1
         fi
     fi
     [ "$_wa_ready" = 1 ] || return 0
@@ -542,13 +536,36 @@ weread_profile_aot_tick() {
     (
         read -r _wa_pid _ < /proc/self/stat 2>/dev/null || _wa_pid=$$
         echo "$_wa_pid" > "$W/aot.pid" 2>/dev/null || true
-        trap 'rm -f "$W/aot.pid"' EXIT
+        _wa_hb_pid=
+        _wa_cleanup() {
+            [ -n "$_wa_hb_pid" ] && kill "$_wa_hb_pid" 2>/dev/null || true
+            rm -f "$W/aot.pid"
+            if type epd_send >/dev/null 2>&1; then
+                epd_send FREEZE 0 2>/dev/null || true
+                epd_send FULL 2>/dev/null || true
+            fi
+        }
+        trap '_wa_cleanup' EXIT
         renice -n 19 -p "$_wa_pid" >/dev/null 2>&1 || renice 19 "$_wa_pid" >/dev/null 2>&1 || true
         ab_stopping && exit 0
         _cp=$(cat "$W/pid" 2>/dev/null)
         [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null || exit 0
         [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/installing" ] && exit 0
         is_charging_now || exit 0
+        _wa_msg_cn="请勿操作 kindle，请勿拔掉充电器，正在优化中！"
+        if type epd_send >/dev/null 2>&1; then
+            epd_send BADGE 10000 t boot "OPTIMIZING|$_wa_msg_cn" 2>/dev/null || true
+        fi
+        if [ -x "$VD/bin/fbink" ]; then
+            "$VD/bin/fbink" -q -m -M -B WHITE -C BLACK "$_wa_msg_cn" >/dev/null 2>&1 || true
+        fi
+        # Heartbeat keeps the notice visible while compiling
+        ( while [ -f "$W/aot.pid" ] && is_charging_now; do
+              sleep 8
+              [ -f "$W/aot.pid" ] || break
+              type epd_send >/dev/null 2>&1 && epd_send BADGE 9000 t boot "OPTIMIZING|$_wa_msg_cn" 2>/dev/null || true
+          done ) </dev/null >/dev/null 2>&1 &
+        _wa_hb_pid=$!
         _wa_t0=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
         t "[turbo] starting charging-only speed-profile AOT for $_wa_pkg"
         _wa_out=$(adb_sh_t 600 "nice -n 19 cmd package compile -m speed-profile -f $_wa_pkg" 2>&1)
@@ -556,7 +573,7 @@ weread_profile_aot_tick() {
         _wa_t1=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
         if [ "$_wa_rc" -eq 0 ]; then
             _wa_chk=$(adb_sh_t 15 "dumpsys package $_wa_pkg | grep 'compilation_filter=' || true" 2>/dev/null || true); case "$_wa_chk" in *compilation_filter=speed-profile*) date +%s > "$_wa_stamp" 2>/dev/null || true; t "[turbo] $_wa_pkg speed-profile AOT completed in $((_wa_t1 - _wa_t0))s" ;; *) t "[turbo] $_wa_pkg speed-profile AOT unverified in $((_wa_t1 - _wa_t0))s" ;; esac
-            t "[turbo] $_wa_pkg speed-profile AOT completed in $((_wa_t1 - _wa_t0))s"
+            type epd_send >/dev/null 2>&1 && epd_send BADGE 3000 t ok "DONE|优化完成，可以正常使用" 2>/dev/null || true
         else
             _wa_msg=$(printf '%s' "$_wa_out" | tr '\r\n' ' ' | cut -c1-200)
             t "[turbo] $_wa_pkg speed-profile AOT skipped/failed (rc=$_wa_rc, $((_wa_t1 - _wa_t0))s): ${_wa_msg:-no output}"
@@ -949,6 +966,12 @@ RDME
     # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
     dns_apply
     single_app_boot || true
+    # Guarantee ADAPTIVE + HOLD + NOBLACK are pushed to veradroid-epd on every boot
+    if type epd_send >/dev/null 2>&1; then
+        epd_send ADAPTIVE "${KFB_ADAPTIVE:-1}" 2>/dev/null || true
+        epd_send HOLD "${KFB_HOLD:-0}" 2>/dev/null || true
+        epd_send NOBLACK 2>/dev/null || true
+    fi
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
     weread_speed_aot || true
@@ -956,7 +979,10 @@ RDME
     type time_format_apply >/dev/null 2>&1 && time_format_apply
     type tz_sync_live >/dev/null 2>&1 && tz_sync_live       # 开机前按偏移猜的时区，后台已经查到准确名字时换掉
     shizuku_start
-    type boot_block_apply >/dev/null 2>&1 && ! ab_stopping && ( boot_block_apply ) </dev/null >>$LOG 2>&1 &
+    # Avoid 56s app_process CPU storm on subsequent boots when bootblock already completed
+    if [ ! -f "$SYS/data/.vd-bootblock.done" ] || [ -n "$AB_ONCE" ]; then
+        type boot_block_apply >/dev/null 2>&1 && ! ab_stopping && ( boot_block_apply && : > "$SYS/data/.vd-bootblock.done" ) </dev/null >>$LOG 2>&1 &
+    fi
     if ! { type single_app_active >/dev/null 2>&1 && single_app_active; }; then
         type appslim_all >/dev/null 2>&1 && ! ab_stopping && ( appslim_all boot ) </dev/null >>$LOG 2>&1 &
     fi
