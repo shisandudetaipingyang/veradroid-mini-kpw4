@@ -104,7 +104,7 @@ grep -q 'compilation_filter=speed-profile' "$HS/lib/afterboot.sh" || die "$HS/li
 grep -q 'appprof_fg' "$HS/lib/afterboot.sh" || die "$HS/lib/afterboot.sh is not the v4 build (appprof_fg call missing)"
 grep -q '^KFB_SMOOTH=2$' "$HS/mini-config.conf" || die "$HS/mini-config.conf is not the v4 build (KFB_SMOOTH=2 missing)"
 grep -q '^KFB_DARKEN=1$' "$HS/mini-config.conf" || die "$HS/mini-config.conf is not the v4 build (KFB_DARKEN=1 missing)"
-grep -q '^APP_COMPILE=off$' "$HS/mini-config.conf" || die "$HS/mini-config.conf is not the v4 build (APP_COMPILE=off missing)"
+grep -qE '^APP_COMPILE=(off|auto)$' "$HS/mini-config.conf" || die "$HS/mini-config.conf is not the v4 build (APP_COMPILE missing)"
 # Stale anti-brick guard: these calls only exist after the safety/lifeline patches.
 grep -q 'safety_preflight' "$HS/veradroid.sh" || die "$HS/veradroid.sh is not the anti-brick build (safety_preflight call missing)"
 grep -q 'lifeline_arm' "$HS/veradroid.sh" || die "$HS/veradroid.sh is not the anti-brick build (lifeline_arm call missing)"

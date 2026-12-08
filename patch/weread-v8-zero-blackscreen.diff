@@ -10,7 +10,26 @@
  static int scroll_recent(long long t)
  {
      if (scroll_on) return 1;
-@@ -2818,6 +2819,19 @@
+@@ -1767,5 +1768,18 @@
+ static int show_page(const uint8_t *shm, int page, int mode, int force_full, int may_hold, int may_pace)
+ {
++    /* Real zero-blackscreen guard: on first boot frame (!prev_valid) or inside NOBLACK window,
++       sample 64 pixels of the incoming page; drop uniform-black (<16) frames before EPDC ioctl. */
++    if (!force_full && (!prev_valid || now_ms() < noblack_until) && shm && page == 0) {
++        size_t pbytes = (size_t)LW * (size_t)LH;
++        const uint8_t *psrc = shm;
++        size_t step = pbytes >> 6;
++        if (step < 1) step = 1;
++        int has_lit = 0;
++        for (size_t bi = 0; bi < 64; bi++) {
++            if (psrc[bi * step] >= 16) { has_lit = 1; break; }
++        }
++        if (!has_lit) return 0;
++    }
+     int ly0 = 0, ly1 = LH;
+     if (req_y0 >= 0 && req_y1 > req_y0 && prev_valid && !force_full && !need_full && !bg_dirty) {
+         ly0 = req_y0; ly1 = req_y1;
+@@ -2818,6 +2833,19 @@
                  tap_instant_until = t + 500;
                  tap_noflash_until = t + SCROLL_NOFLASH_MS;
              }
