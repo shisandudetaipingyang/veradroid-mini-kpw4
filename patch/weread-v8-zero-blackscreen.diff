@@ -1,0 +1,32 @@
+--- a/display/epd.c
++++ b/display/epd.c
+@@ -266,7 +266,8 @@
+ static long long tap_instant_until = 0, tap_noflash_until = 0;
+ static int tap_roi_valid = 0, tap_x0 = 0, tap_y0 = 0, tap_x1 = 0, tap_y1 = 0;
+ static unsigned long n_tap_fast = 0, n_book_fast = 0, n_idea_commit = 0, n_tab_fast = 0;
+-static int idea_must_commit = 0;
++static int idea_must_commit = 0, cover_crisp_pending = 0;
++static long long noblack_until = 0;
+ static int scroll_recent(long long t)
+ {
+     if (scroll_on) return 1;
+@@ -2818,6 +2819,19 @@
+                 tap_instant_until = t + 500;
+                 tap_noflash_until = t + SCROLL_NOFLASH_MS;
+             }
++            else if (!strncmp(line, "NOBLACK", 7)) {
++                /* Zero black-screen guard during Mini launch & book-enter transitions */
++                long long t = now_ms();
++                noblack_until = t + 3000;
++                tap_instant_until = t + 500;
++            }
++            else if (!strncmp(line, "COVER", 5)) {
++                /* Book cover crispness hint: prefer 16-gray GL16 over 1-bit DU */
++                long long t = now_ms();
++                cover_crisp_pending = 1;
++                hint_mode = M_GC16;
++                hint_t = t;
++            }
+             else if (line[0] == 'H' && line[1] == ' ') {
+                 char c = 'A'; int hx, hy, hw, hh;
+                 long long t = now_ms();
