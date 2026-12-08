@@ -47,6 +47,7 @@ boot/lib/settings.sh:0644
 boot/lib/watchdog.sh:0644
 boot/lib/safety.sh:0644
 boot/lib/lifeline.sh:0644
+boot/lib/usbrelease.sh:0644
 boot/appprofiles.conf:0644
 boot/appslim.conf:0644
 boot/mini-config.conf:0644"

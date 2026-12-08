@@ -253,7 +253,7 @@ lifeline_arm() {
     LIFELINE=1
     mkdir -p "$W" 2>/dev/null || true
     if ! alive "$W/lifeline.sup.pid"; then
-        ( lifeline_supervisor ) </dev/null >/dev/null 2>&1 &
+        ( cd / && lifeline_supervisor ) </dev/null >/dev/null 2>&1 &
         echo $! > "$W/lifeline.sup.pid"
     fi
     lifeline_start

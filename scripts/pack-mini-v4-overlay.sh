@@ -78,6 +78,7 @@ for f in \
     "$HS/lib/watchdog.sh" \
     "$HS/lib/safety.sh" \
     "$HS/lib/lifeline.sh" \
+    "$HS/lib/usbrelease.sh" \
     "$HS/appprofiles.conf" \
     "$HS/appslim.conf" \
     "$HS/mini-config.conf" \
@@ -124,7 +125,7 @@ fi
 for f in "$HERE/pack-mini-v4-overlay.sh" "$HERE/install-overlay.sh" "$HERE/flip-stress.sh" \
     "$HB/vdctl" "$HB/vdlifeline" "$HB/vd-charge-opt.sh" "$HS/veradroid.sh" "$HS/stop.sh" \
     "$HS/lib/memory.sh" "$HS/lib/afterboot.sh" "$HS/lib/settings.sh" \
-    "$HS/lib/watchdog.sh" "$HS/lib/safety.sh" "$HS/lib/lifeline.sh"; do
+    "$HS/lib/watchdog.sh" "$HS/lib/safety.sh" "$HS/lib/lifeline.sh" "$HS/lib/usbrelease.sh"; do
     [ -f "$f" ] || continue
     sh -n "$f" || die "sh -n failed: $f"
 done
@@ -152,6 +153,7 @@ cp "$HS/lib/settings.sh"    "$ROOT/boot/lib/settings.sh"   || die "copy settings
 cp "$HS/lib/watchdog.sh"    "$ROOT/boot/lib/watchdog.sh"   || die "copy watchdog.sh"
 cp "$HS/lib/safety.sh"      "$ROOT/boot/lib/safety.sh"     || die "copy safety.sh"
 cp "$HS/lib/lifeline.sh"    "$ROOT/boot/lib/lifeline.sh"   || die "copy lifeline.sh"
+cp "$HS/lib/usbrelease.sh"  "$ROOT/boot/lib/usbrelease.sh" || die "copy usbrelease.sh"
 cp "$HS/appprofiles.conf"   "$ROOT/boot/appprofiles.conf"  || die "copy appprofiles.conf"
 cp "$HS/appslim.conf"       "$ROOT/boot/appslim.conf"      || die "copy appslim.conf"
 cp "$HS/mini-config.conf"   "$ROOT/boot/mini-config.conf"  || die "copy mini-config.conf"
@@ -165,6 +167,7 @@ chmod 0755 "$ROOT/bin/vdsqueeze" "$ROOT/bin/veradroid-epd" "$ROOT/bin/veradroid-
 chmod 0644 "$ROOT/bin/libvdshim.so" \
     "$ROOT/boot/lib/memory.sh" "$ROOT/boot/lib/afterboot.sh" "$ROOT/boot/lib/settings.sh" \
     "$ROOT/boot/lib/watchdog.sh" "$ROOT/boot/lib/safety.sh" "$ROOT/boot/lib/lifeline.sh" \
+    "$ROOT/boot/lib/usbrelease.sh" \
     "$ROOT/boot/appprofiles.conf" "$ROOT/boot/appslim.conf" \
     "$ROOT/boot/mini-config.conf" || die "chmod payload"
 
@@ -191,6 +194,7 @@ sh -n "$ROOT/install-overlay.sh" || die "sh -n failed: staged install-overlay.sh
         boot/lib/watchdog.sh \
         boot/lib/safety.sh \
         boot/lib/lifeline.sh \
+        boot/lib/usbrelease.sh \
         boot/appprofiles.conf \
         boot/appslim.conf \
         boot/mini-config.conf \
