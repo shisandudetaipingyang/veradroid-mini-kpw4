@@ -1,0 +1,77 @@
+--- a/input/vinput.c
++++ b/input/vinput.c
+@@ -1138,18 +1138,23 @@
+         int swipe = !corner_fired && ((md == EDGE_B && dy < -EDGE_SWIPE) || (md == EDGE_T && dy > EDGE_SWIPE)) && abs(dy) > abs(dx);
+         if (active == 0) {
+             if (swipe) {                    /* a fast flick that ended before the swipe was seen while held */
+                 corner_fired = 1;
+-                if (md == EDGE_B) eb_swipe(1); else action("panel", NULL);
++                if (md == EDGE_B) eb_swipe(1);
++                else { epd_cmd("PANEL\n"); action("panel", NULL); }
+             } else if (!corner_fired) {     /* a tap: deliver the held press and this release to Android */
+                 for (int i = 0; i < n && nheld < MAXEV; i++) held[nheld++] = fr[i];
+                 flush_held();
+             }
+             md = IDLE; nheld = 0;
+         } else if (swipe) {
+             corner_fired = 1;               /* fire as soon as the swipe is long enough; the held press never reaches Android */
+             nheld = 0;
+             if (md == EDGE_B) eb_swipe(0);  /* thirds with a hold action: armed (EDGE_ARM) until lift / hold */
+-            else action("panel", NULL);
++            else {
++                epd_cmd("PANEL\n");         /* unfreeze EPD immediately before action.sh forks */
++                md = SWALLOW;               /* prevent ghost finger or double-trigger while held */
++                action("panel", NULL);
++            }
+         } else if (!corner_fired) {
+             for (int i = 0; i < n && nheld < MAXEV; i++) held[nheld++] = fr[i];
+             if (now_ms() - t_down >= EDGE_HOLD_MS || nheld >= MAXEV - 8) {
+@@ -1172,7 +1177,7 @@
+             cancel_to_android();
+             md = active == 0 ? IDLE : SWALLOW;
+             if (edge_kind == EDGE_B) eb_swipe(active == 0);   /* may arm (md = EDGE_ARM) when still down */
+-            else action("panel", NULL);
++            else { epd_cmd("PANEL\n"); action("panel", NULL); }
+             break;
+         }
+         dz_forward(fr, n);
+--- a/display/epd.c
++++ b/display/epd.c
+@@ -2809,6 +2809,16 @@
+                 tap_noflash_until = t + SCROLL_NOFLASH_MS;
+                 n_tab_fast++;
+             }
++            else if (!strcmp(line, "PANEL")) {
++                /* Top swipe-down panel: immediately unfreeze EPD, drop stuck scroll/hold, bypass settle */
++                long long t = now_ms();
++                last_input_ms = t;
++                scroll_on = 0;
++                freeze_until = 0;
++                if (held_page >= 0) held_until = t;
++                tap_instant_until = t + 500;
++                tap_noflash_until = t + SCROLL_NOFLASH_MS;
++            }
+             else if (line[0] == 'H' && line[1] == ' ') {
+                 char c = 'A'; int hx, hy, hw, hh;
+                 long long t = now_ms();
+--- a/host/legacy/boot/action.sh
++++ b/host/legacy/boot/action.sh
+@@ -47,8 +47,16 @@
+ }
+ # 交给桌面（VeraHome 的 HostService）处理的手势：它收到就把文件删掉。2 秒后文件还在 = Android 没接，换成“没有响应”，留 3 秒
+ watch_ctl() {   # watch_ctl <ctl 里的文件名>
+-    [ "${GESTURE_HINT:-all}" = off ] && return 0
+-    ( sleep 2; [ -e $X/ctl/$1 ] && { echo "[$(date +%T)] no response: $1" >> $AL; badge 3000 "$POS" stuck "NO RESPONSE|没有响应|$(escape_text)"; } ) </dev/null >/dev/null 2>&1 &
++    ( sleep 2; [ -e $X/ctl/$1 ] && {
++        echo "[$(date +%T)] no response: $1 (self-healing)" >> $AL
++        if [ "$1" = act.panel ]; then
++            # 清理卡死的陈旧 act.panel，解除显示桥冻结，并通知宿主命令监听唤醒/重启 HostService
++            rm -f $X/ctl/act.panel
++            fifo_put PANEL
++            send panel_heal
++        fi
++        [ "${GESTURE_HINT:-all}" != off ] && badge 3000 "$POS" stuck "NO RESPONSE|面板自愈中|$(escape_text)"
++    } ) </dev/null >/dev/null 2>&1 &
+ }
+ # 回到 Kindle 必须总能做到。命令监听一次只做一条：Android 换页卡死时它可能还卡在上一条命令里，exit 排在后面一直轮不到
+ # （2026-11-21 用户：番茄卡住后“回到 Kindle”没反应，只能强制重启；同一天 PW5 512 MB 的诊断里番茄编译把交换区占满）。

@@ -1,0 +1,79 @@
+--- a/input/vinput.c
++++ b/input/vinput.c
+@@ -1004,7 +1004,15 @@
+         scroll_sent = 0;
+     } else if (!active && prev_any) {
+         if (boost_on) boost_until = now_ms() + BOOST_MS;
+-        epd_cmd("TOUCH\n");          /* an input event: the bridge counts only page turns that follow one (FLIPINPUT) */
++        if (!scroll_sent && cur_slot >= 0 && cur_slot < MAXSLOT) {
++            int tx = sl[cur_slot].x; if (tx < 0) tx = 0; else if (tx >= W) tx = W - 1;
++            int ty = sl[cur_slot].y; if (ty < 0) ty = 0; else if (ty >= H) ty = H - 1;
++            char tcmd[48];
++            snprintf(tcmd, sizeof(tcmd), "TAP %d %d\n", tx, ty);
++            epd_cmd(tcmd);           /* button/UI tap with clamped coordinates: instant ROI + settle bypass */
++        } else {
++            epd_cmd("TOUCH\n");      /* an input event: the bridge counts only page turns that follow one (FLIPINPUT) */
++        }
+     }
+     prev_any = active != 0;
+     /* Panels without BTN_TOUCH (some 5.19.5 PW6, KT5 / KT6 pt_mt): uout() sends it with the frames Android gets. It used
+--- a/display/epd.c
++++ b/display/epd.c
+@@ -263,11 +263,15 @@
+ #define SCROLL_MAX_DRAG 30000        /* a lost SCROLL 0 (input front end restarted) does not leave the mode on for good */
+ #define SCROLL_NOFLASH_MS 1200       /* suppress false GC16 black flashes during webview/list post-scroll settle; REAGL cleanup handles it */
+ static long long burst_last_ms = -100000;
++static long long tap_instant_until = 0, tap_noflash_until = 0;
++static int tap_roi_valid = 0, tap_x0 = 0, tap_y0 = 0, tap_x1 = 0, tap_y1 = 0;
++static unsigned long n_tap_fast = 0, n_book_fast = 0;
+ static int scroll_recent(long long t)
+ {
+     if (scroll_on) return 1;
+     if (scroll_frames && ((t - scroll_last < SCROLL_NOFLASH_MS) || (t - scroll_t_off < SCROLL_NOFLASH_MS))) return 1;
+     if (t - burst_last_ms < SCROLL_NOFLASH_MS) return 1;
++    if (t < tap_noflash_until) return 1;
+     return 0;
+ }
+ static int gc_every = 0, gc_count = 0;   /* GCN: full flash after this many non-page refreshes (0 = off) */
+@@ -2763,6 +2767,32 @@
+                 }
+             }
+             else if (!strcmp(line, "TOUCH")) last_input_ms = now_ms();
++            else if (!strncmp(line, "TAP ", 4)) {
++                int tx = 0, ty = 0;
++                long long t = now_ms();
++                last_input_ms = t;
++                tap_instant_until = t + 350;
++                tap_noflash_until = t + SCROLL_NOFLASH_MS;
++                n_tap_fast++;
++                if (sscanf(line + 4, "%d %d", &tx, &ty) == 2) {
++                    if (tx < 0) tx = 0; else if (tx >= LW) tx = LW - 1;
++                    if (ty < 0) ty = 0; else if (ty >= LH) ty = LH - 1;
++                    tap_x0 = (tx > 96) ? ((tx - 96) & ~31) : 0;
++                    tap_y0 = (ty > 96) ? ((ty - 96) & ~31) : 0;
++                    tap_x1 = (tx + 97 < LW) ? ((tx + 97 + 31) & ~31) : LW;
++                    tap_y1 = (ty + 97 < LH) ? ((ty + 97 + 31) & ~31) : LH;
++                    if (tap_x1 > LW) tap_x1 = LW;
++                    if (tap_y1 > LH) tap_y1 = LH;
++                    tap_roi_valid = 1;
++                }
++            }
++            else if (!strncmp(line, "BOOK ", 5)) {
++                long long t = now_ms();
++                last_input_ms = t;
++                tap_instant_until = t + 500;
++                tap_noflash_until = t + SCROLL_NOFLASH_MS;
++                n_book_fast++;
++            }
+             else if (line[0] == 'H' && line[1] == ' ') {
+                 char c = 'A'; int hx, hy, hw, hh;
+                 long long t = now_ms();
+@@ -2964,7 +2994,7 @@
+         /* leading edge: after a quiet moment the first frame goes out at once (a tap or a button press must answer quickly);
+            only frames that follow closely (scrolling, animations) are merged */
+         if (!(have || page >= 0) || settle_ms <= 0 || pace || redraw || full || quit || now_ms() - last_draw_ms > 350 ||
+-            scroll_active(now_ms())) break;
++            scroll_active(now_ms()) || now_ms() < tap_instant_until) break;
+         {
+             long long nowt = now_ms();
+             if (!tstart) tstart = nowt;

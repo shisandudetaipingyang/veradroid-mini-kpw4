@@ -1,0 +1,43 @@
+--- a/display/epd.c
++++ b/display/epd.c
+@@ -265,7 +265,8 @@
+ static long long burst_last_ms = -100000;
+ static long long tap_instant_until = 0, tap_noflash_until = 0;
+ static int tap_roi_valid = 0, tap_x0 = 0, tap_y0 = 0, tap_x1 = 0, tap_y1 = 0;
+-static unsigned long n_tap_fast = 0, n_book_fast = 0;
++static unsigned long n_tap_fast = 0, n_book_fast = 0, n_idea_commit = 0, n_tab_fast = 0;
++static int idea_must_commit = 0;
+ static int scroll_recent(long long t)
+ {
+     if (scroll_on) return 1;
+@@ -2793,6 +2794,21 @@
+                 tap_noflash_until = t + SCROLL_NOFLASH_MS;
+                 n_book_fast++;
+             }
++            else if (!strncmp(line, "IDEA", 4)) {
++                /* Fast-flip idea overlay: NEVER allow settle_ms or motion skip to drop it */
++                long long t = now_ms();
++                idea_must_commit = 1;
++                tap_instant_until = t + 350;
++                n_idea_commit++;
++            }
++            else if (!strncmp(line, "EXITBOOK", 8) || !strncmp(line, "TAB ", 4) || !strncmp(line, "CHAP ", 5)) {
++                /* Instant book-exit / 4-tab switch / chapter switch: bypass settle, defer mid-nav flash */
++                long long t = now_ms();
++                last_input_ms = t;
++                tap_instant_until = t + 350;
++                tap_noflash_until = t + SCROLL_NOFLASH_MS;
++                n_tab_fast++;
++            }
+             else if (line[0] == 'H' && line[1] == ' ') {
+                 char c = 'A'; int hx, hy, hw, hh;
+                 long long t = now_ms();
+@@ -2991,7 +3007,7 @@
+         /* leading edge: after a quiet moment the first frame goes out at once (a tap or a button press must answer quickly);
+            only frames that follow closely (scrolling, animations) are merged */
+         if (!(have || page >= 0) || settle_ms <= 0 || pace || redraw || full || quit || now_ms() - last_draw_ms > 350 ||
+-            scroll_active(now_ms()) || now_ms() < tap_instant_until) break;
++            scroll_active(now_ms()) || now_ms() < tap_instant_until || idea_must_commit) { idea_must_commit = 0; break; }
+         {
+             long long nowt = now_ms();
+             if (!tstart) tstart = nowt;
