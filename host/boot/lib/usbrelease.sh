@@ -22,7 +22,8 @@ _usbrel_log() {
 usbrelease_is_vd_cmd() {
     case "$1" in
         *veradroid-mini*|*veradroid/boot/*|*veradroid/bin/*|\
-        *veradroid-epd*|*veradroid-input*|*vdloop*|*vdsqueeze*|\
+        *veradroid-epd*|*veradroid-input*|*veradroidd*|*vda_epdc_bridge*|\
+        *vdloop*|*vdsqueeze*|\
         *vdmemd*|*vdlmk*|*vdshutwatch*|*vdkaf*|*slirp4netns*|\
         *vd-charge-opt*|*tester-watch*|*auto-update.sh*)
             return 0 ;;

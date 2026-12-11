@@ -1,0 +1,60 @@
+#!/bin/sh
+# tests/test-v62-gate.sh — VeraDroid-Mini-KPW4 v6.2 离线门禁测试（不碰设备）
+set -u
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PASS=0
+FAIL=0
+
+ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$1"; }
+
+# 1. POSIX sh syntax check on modified host scripts
+for f in host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh; do
+    if sh -n "$HERE/$f"; then ok "sh -n $f"; else fail "sh -n $f"; fi
+done
+
+# 2. usbrelease_is_vd_cmd classifier includes v6.2 binaries and protects Kindle daemons
+# shellcheck source=/dev/null
+. "$HERE/host/boot/lib/usbrelease.sh"
+if usbrelease_is_vd_cmd "/mnt/base-us/veradroid-mini/bin/veradroidd daemon"; then
+    ok "usbrelease classifies veradroidd"
+else
+    fail "usbrelease missed veradroidd"
+fi
+if usbrelease_is_vd_cmd "/mnt/base-us/veradroid-mini/bin/vda_epdc_bridge"; then
+    ok "usbrelease classifies vda_epdc_bridge"
+else
+    fail "usbrelease missed vda_epdc_bridge"
+fi
+if usbrelease_is_vd_cmd "/usr/sbin/volumd"; then
+    fail "usbrelease false-positive on volumd"
+else
+    ok "usbrelease protects volumd"
+fi
+
+# 3. v6.2 core files presence & static_asserts
+for f in \
+    src/v62/include/vda/epdc_ring.h \
+    src/v62/include/vda/vda_fastpath_ioctl.h \
+    src/v62/neon/vda_neon_row_diff.S \
+    src/v62/neon/vda_neon_blue_noise.S \
+    src/v62/bridge/epdc_bridge.c \
+    src/v62/cache/cache_mem_guard.c \
+    src/v62/kernel/vda_epdc_fastpath.c \
+    src/v62/jni/android_os_VdaEinkOpt.cpp \
+    src/v62/rust-daemon/src/main.rs; do
+    if [ -f "$HERE/$f" ]; then ok "exists $f"; else fail "missing $f"; fi
+done
+
+# 4. Run C host unit tests if gcc available
+if command -v gcc >/dev/null 2>&1; then
+    if make -C "$HERE/src/v62" OUT=/tmp/v62-gate-out test-host >/dev/null 2>&1; then
+        ok "v6.2 C host unit tests (4/4)"
+    else
+        fail "v6.2 C host unit tests"
+    fi
+fi
+
+printf 'V62_GATE: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

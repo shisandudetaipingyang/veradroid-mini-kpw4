@@ -452,6 +452,12 @@ net_guard_tick() {
     [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && return 0
     _ng_d=$(type wifi_dev >/dev/null 2>&1 && wifi_dev || echo wlan0)
     [ -d "/sys/class/net/$_ng_d" ] || return 0
+    # v6.2 zero-fork Rust fast-path when bin/veradroidd is installed
+    if [ -x "${VD:-/mnt/base-us/veradroid-mini}/bin/veradroidd" ] && [ -e "$X/hostnet" ]; then
+        if "${VD:-/mnt/base-us/veradroid-mini}/bin/veradroidd" net-check "$X/hostnet" "$_ng_d" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
     _ng_st=$(cat "/sys/class/net/$_ng_d/operstate" 2>/dev/null || echo down)
     [ "$_ng_st" = up ] || { NET_GUARD_SIG=down; return 0; }
     _ng_ip=$(ip -4 -o addr show dev "$_ng_d" 2>/dev/null | awk '{print $4; exit}')
