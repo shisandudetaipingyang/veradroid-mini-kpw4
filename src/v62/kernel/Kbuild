@@ -1,0 +1,2 @@
+obj-m := vda_epdc_fastpath.o
+ccflags-y := -I$(src)/../include

@@ -1,0 +1,119 @@
+From: VeraDroid-Mini-KPW4 <vda@local>
+Subject: [PATCH 2/5] art: 350ms click_boost GC defer + EPDC busy-window interstitial GC
+
+Prevents single-core GC stalls during tap/page-turn while eliminating continuous
+page-turn GC avalanches by opportunistically firing Concurrent Sticky/Partial GC
+inside the 272ms DU4 hardware refresh window (IDIV_COUNT=0).
+
+--- a/art/runtime/gc/heap.h
++++ b/art/runtime/gc/heap.h
+@@ -26,6 +26,7 @@
+ #include <atomic>
+ #include <string>
+ #include <vector>
++#include <vda/epdc_ring.h>
+ 
+ namespace art {
+ namespace gc {
+@@ -845,6 +846,12 @@ class Heap {
+   void RequestConcurrentGC(Thread* self, bool force_full = false)
+       REQUIRES(!*gc_complete_lock_, !*pending_task_lock_);
+ 
++  bool VdaShouldDeferConcurrentGc(size_t recent_alloc_bytes);
++  void VdaInitEpdcRing();
++
++  const struct VdaEpdcRingPage* vda_epdc_ring_ = nullptr;
++  std::atomic<uint32_t> vda_gc_defer_count_{0};
++  std::atomic<size_t>   vda_gc_defer_bytes_{0};
++
+   DISALLOW_IMPLICIT_CONSTRUCTORS(Heap);
+ };
+
+--- a/art/runtime/gc/heap.cc
++++ b/art/runtime/gc/heap.cc
+@@ -18,6 +18,9 @@
+ #include "heap.h"
+ 
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <time.h>
+ #include <algorithm>
+ #include <limits>
+ #include <memory>
+@@ -68,6 +71,69 @@ static constexpr size_t kMinConcurrentRemainingBytes = 128 * KB;
+ static constexpr size_t kMaxConcurrentRemainingBytes = 512 * KB;
+ 
++static constexpr uint32_t kVdaMaxGcDeferCount  = 3u;
++static constexpr size_t   kVdaMaxGcDeferBytes  = 12u << 20; /* 12 MB */
++static constexpr uint64_t kVdaSfCommitMarginNs = 10000000ULL; /* 10 ms */
++
++static inline uint64_t VdaNowMonotonicNs() {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL) +
++         static_cast<uint64_t>(ts.tv_nsec);
++}
++
++void Heap::VdaInitEpdcRing() {
++  int fd = open(VDA_SHM_RING_PATH, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return;
++  void* p = mmap(nullptr, sizeof(struct VdaEpdcRingPage), PROT_READ, MAP_SHARED, fd, 0);
++  close(fd);
++  if (p != MAP_FAILED) {
++    vda_epdc_ring_ = static_cast<const struct VdaEpdcRingPage*>(p);
++  }
++}
++
++bool Heap::VdaShouldDeferConcurrentGc(size_t recent_alloc_bytes) {
++  const struct VdaEpdcRingPage* ring = vda_epdc_ring_;
++  if (ring == nullptr || ring->magic != VDA_RING_MAGIC) {
++    return false;
++  }
++
++  const uint64_t now = VdaNowMonotonicNs();
++  const uint64_t boost_until = ring->click_boost_until_ns.load(std::memory_order_relaxed);
++  if (now >= boost_until) {
++    vda_gc_defer_count_.store(0u, std::memory_order_relaxed);
++    vda_gc_defer_bytes_.store(0u, std::memory_order_relaxed);
++    return false;
++  }
++
++  const uint64_t total_bytes = static_cast<uint64_t>(GetTotalMemory());
++  const uint64_t free_bytes  = static_cast<uint64_t>(GetFreeMemory());
++
++  /* Hard floor: <10% free heap -> run GC immediately (IDIV_COUNT=0) */
++  if ((free_bytes * 10ULL) < total_bytes) {
++    vda_gc_defer_count_.store(0u, std::memory_order_relaxed);
++    vda_gc_defer_bytes_.store(0u, std::memory_order_relaxed);
++    return false;
++  }
++
++  const uint32_t defer_cnt = vda_gc_defer_count_.load(std::memory_order_relaxed);
++  const size_t defer_bytes = vda_gc_defer_bytes_.load(std::memory_order_relaxed) + recent_alloc_bytes;
++
++  if ((free_bytes * 100ULL) > (total_bytes * 18ULL) &&
++      defer_cnt < kVdaMaxGcDeferCount &&
++      defer_bytes < kVdaMaxGcDeferBytes) {
++    vda_gc_defer_count_.store(defer_cnt + 1u, std::memory_order_relaxed);
++    vda_gc_defer_bytes_.store(defer_bytes, std::memory_order_relaxed);
++    return true;
++  }
++
++  /* Interstitial GC: if EPDC hardware is mid-refresh, run concurrent GC now */
++  const uint64_t epdc_busy = ring->epdc_busy_until_ns.load(std::memory_order_relaxed);
++  const uint64_t t2_sf     = ring->probe.t2_sf_ns.load(std::memory_order_relaxed);
++  if (now < epdc_busy && now > (t2_sf + kVdaSfCommitMarginNs)) {
++    vda_gc_defer_count_.store(0u, std::memory_order_relaxed);
++    vda_gc_defer_bytes_.store(0u, std::memory_order_relaxed);
++    return false;
++  }
++
++  return ((free_bytes * 100ULL) > (total_bytes * 12ULL));
++}
++
+ void Heap::RequestConcurrentGC(Thread* self, bool force_full) {
++  if (!force_full && VdaShouldDeferConcurrentGc(0)) {
++    return;
++  }
+   if (CanAddHeapTask(self)) {
+     ...

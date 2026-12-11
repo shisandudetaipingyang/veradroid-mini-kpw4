@@ -1,0 +1,50 @@
+From: VeraDroid-Mini-KPW4 <vda@local>
+Subject: [PATCH 4/5] services: OomAdjuster hard-pin (WeRead/:seg/VeraIME) + background intercept
+
+Locks com.tencent.weread.eink, com.tencent.weread.eink:seg, and VeraIME at
+PERCEPTIBLE_APP_ADJ so lookup/search/input never cold-start, and silently
+drops non-essential telemetry services, broadcasts, and wakeup alarms.
+
+--- a/frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -20180,6 +20180,15 @@ public final class ActivityManagerService extends ActivityManagerNative
+     private final int computeOomAdjLocked(ProcessRecord app, int cachedAdj, ProcessRecord TOP_APP,
+             boolean doingAll, long now) {
++        if (app != null && app.processName != null) {
++            if ("com.tencent.weread.eink".equals(app.processName) ||
++                "com.tencent.weread.eink:seg".equals(app.processName) ||
++                app.processName.contains("veraime")) {
++                app.setAdj = ProcessList.PERCEPTIBLE_APP_ADJ;
++                app.curAdj = ProcessList.PERCEPTIBLE_APP_ADJ;
++                app.curRawAdj = ProcessList.PERCEPTIBLE_APP_ADJ;
++                return ProcessList.PERCEPTIBLE_APP_ADJ;
++            }
++        }
+         int adj;
+
+--- a/frameworks/base/services/core/java/com/android/server/am/ActiveServices.java
++++ b/frameworks/base/services/core/java/com/android/server/am/ActiveServices.java
+@@ -340,6 +340,14 @@ public final class ActiveServices {
+     ComponentName startServiceLocked(IApplicationThread caller, Intent service, String resolvedType,
+             int callingPid, int callingUid, String callingPackage, final int userId) {
++        if (service != null && service.getComponent() != null) {
++            final String cls = service.getComponent().getClassName();
++            if (cls != null && (cls.contains("bugly") || cls.contains("beacon") ||
++                    cls.contains("PushService") || cls.contains("Analytics"))) {
++                return null; /* Mild silent drop: prevents telemetry CPU/eMMC spikes */
++            }
++        }
+         final boolean callerFg;
+
+--- a/frameworks/base/services/core/java/com/android/server/AlarmManagerService.java
++++ b/frameworks/base/services/core/java/com/android/server/AlarmManagerService.java
+@@ -1220,6 +1220,12 @@ class AlarmManagerService extends SystemService {
+     void setImpl(int type, long triggerAtTime, long windowLength, long interval,
+             PendingIntent operation, IAlarmListener directReceiver, String listenerTag,
+             int flags, WorkSource workSource, AlarmManager.AlarmClockInfo alarmClock,
+             int callingUid, String callingPackage) {
++        /* Downgrade background wakeup alarms to non-wakeup on e-ink */
++        if (type == AlarmManager.RTC_WAKEUP) type = AlarmManager.RTC;
++        else if (type == AlarmManager.ELAPSED_REALTIME_WAKEUP) type = AlarmManager.ELAPSED_REALTIME;
+         if ((operation == null && directReceiver == null) ||
+                 (operation != null && directReceiver != null)) {

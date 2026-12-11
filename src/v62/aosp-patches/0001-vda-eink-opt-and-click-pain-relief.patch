@@ -1,0 +1,135 @@
+From: VeraDroid-Mini-KPW4 <vda@local>
+Subject: [PATCH 1/5] frameworks: VdaEinkOpt + click pain relief (Ripple, View, DimLayer, Animation)
+
+Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
+996 MHz KPW4 e-ink panels:
+  - Adds android.os.VdaEinkOpt (cached once at zygote/process start, zero hot-path syscalls)
+  - Short-circuits RippleDrawable animation frames
+  - Synchronously fires View.performClick() on ACTION_UP without 64ms prepressed delay
+  - Suppresses pure-visual ACTION_DOWN redraws & sound/haptic Binder IPC
+  - Skips full-screen DimLayer software alpha blending
+  - Zeroes transition animation duration while preserving onAnimationEnd() callbacks
+
+--- /dev/null
++++ b/frameworks/base/core/java/android/os/VdaEinkOpt.java
+@@ -0,0 +1,22 @@
++package android.os;
++
++/**
++ * VeraDroid-Mini-KPW4 v6.2 runtime flags cached once per process.
++ * Zero system calls or JNI overhead on UI hot paths.
++ */
++public final class VdaEinkOpt {
++    public static final boolean sClickOptEnabled =
++            SystemProperties.getBoolean("persist.vda.click_opt", true);
++    public static final boolean sProbeEnabled =
++            SystemProperties.getBoolean("persist.vda.probe_t0_t4", false);
++    public static final boolean sZeroAnimEnabled =
++            SystemProperties.getBoolean("persist.vda.zero_anim", true);
++
++    private VdaEinkOpt() {}
++
++    /** Writes CLOCK_MONOTONIC ns to VdaEpdcRingPage.probe.t1_click_ns via mapped shm. */
++    public static native void nativeRecordT1Click();
++
++    /** Arms click_boost_until_ns = now + 350ms on ACTION_UP. */
++    public static native void nativeArmClickBoost();
++}
+
+--- a/frameworks/base/graphics/java/android/graphics/drawable/RippleDrawable.java
++++ b/frameworks/base/graphics/java/android/graphics/drawable/RippleDrawable.java
+@@ -520,6 +520,9 @@ public class RippleDrawable extends LayerDrawable {
+     private void setRippleActive(boolean active) {
++        if (android.os.VdaEinkOpt.sClickOptEnabled) {
++            return;
++        }
+         if (mRippleActive != active) {
+             mRippleActive = active;
+             if (active) {
+@@ -668,6 +671,10 @@ public class RippleDrawable extends LayerDrawable {
+     @Override
+     public void draw(@NonNull Canvas canvas) {
++        if (android.os.VdaEinkOpt.sClickOptEnabled) {
++            super.draw(canvas);
++            return;
++        }
+         pruneRipples();
+         final Rect bounds = getDirtyBounds();
+
+--- a/frameworks/base/core/java/android/view/View.java
++++ b/frameworks/base/core/java/android/view/View.java
+@@ -5610,6 +5610,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+     public boolean performClick() {
++        if (android.os.VdaEinkOpt.sProbeEnabled) {
++            android.os.VdaEinkOpt.nativeRecordT1Click();
++        }
+         final boolean result;
+         final ListenerInfo li = mListenerInfo;
+         if (li != null && li.mOnClickListener != null) {
+@@ -12980,6 +12983,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+                 case MotionEvent.ACTION_UP:
+                     boolean prepressed = (mPrivateFlags & PFLAG_PREPRESSED) != 0;
+                     if ((mPrivateFlags & PFLAG_PRESSED) != 0 || prepressed) {
++                        if (android.os.VdaEinkOpt.sClickOptEnabled) {
++                            android.os.VdaEinkOpt.nativeArmClickBoost();
++                            mPrivateFlags &= ~(PFLAG_PREPRESSED | PFLAG_PRESSED);
++                            removeTapCallback();
++                            removeLongPressCallback();
++                            if (!mHasPerformedLongPress && !mIgnoreNextUpEvent) {
++                                performClick();
++                            }
++                            break;
++                        }
+                         boolean focusTaken = false;
+@@ -13040,6 +13053,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+                 case MotionEvent.ACTION_DOWN:
+                     mHasPerformedLongPress = false;
++                    if (android.os.VdaEinkOpt.sClickOptEnabled) {
++                        mPrivateFlags |= PFLAG_PRESSED;
++                        break;
++                    }
+                     setPressed(true, x, y);
+                     break;
+@@ -20810,6 +20827,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+     public void playSoundEffect(int soundConstant) {
++        if (android.os.VdaEinkOpt.sClickOptEnabled) {
++            return;
++        }
+         if (!isSoundEffectsEnabled()) {
+             return;
+         }
+@@ -20850,6 +20870,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+     public boolean performHapticFeedback(int feedbackConstant, int flags) {
++        if (android.os.VdaEinkOpt.sClickOptEnabled) {
++            return false;
++        }
+         if (mAttachInfo == null) {
+             return false;
+         }
+
+--- a/frameworks/base/services/core/java/com/android/server/wm/DimLayer.java
++++ b/frameworks/base/services/core/java/com/android/server/wm/DimLayer.java
+@@ -188,6 +188,10 @@ public class DimLayer {
+     void show(int layer, float alpha, long duration) {
++        if (android.os.VdaEinkOpt.sClickOptEnabled) {
++            hide();
++            return;
++        }
+         if (DEBUG) Slog.v(TAG, "show: layer=" + layer + " alpha=" + alpha
+                 + " duration=" + duration + ", mDestroyed=" + mDestroyed);
+
+--- a/frameworks/base/core/java/android/view/animation/Animation.java
++++ b/frameworks/base/core/java/android/view/animation/Animation.java
+@@ -880,6 +880,12 @@ public abstract class Animation implements Cloneable {
+     public boolean getTransformation(long currentTime, Transformation outTransformation) {
++        if (android.os.VdaEinkOpt.sZeroAnimEnabled) {
++            applyTransformation(1.0f, outTransformation);
++            if (!mEnded) {
++                mEnded = true;
++                fireAnimationEnd();
++            }
++            return false;
++        }
+         if (mStartTime == -1) {
+             mStartTime = currentTime;
+         }

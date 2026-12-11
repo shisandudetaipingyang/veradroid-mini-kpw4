@@ -1,0 +1,50 @@
+From: VeraDroid-Mini-KPW4 <vda@local>
+Subject: [PATCH 3/5] skia/freetype: print-grade embolden (18-40px), 8MB glyph cache, FLAG_HAS_IMAGE
+
+Enhances 300 PPI Carta print quality at the drawing primitive level:
+  - Disables LCD subpixel rendering; forces 8-bit grayscale glyph masks
+  - Expands FreeType glyph cache to 8 MB / 16384 entries
+  - Applies 0.25 px horizontal/vertical outline emboldening only to non-bold body
+    text in [18px, 40px] while preserving horizontal advance
+  - Tags frames drawing any bitmap >= 96px with VDA_EV_FLAG_HAS_IMAGE
+
+--- a/external/skia/src/ports/SkFontHost_FreeType.cpp
++++ b/external/skia/src/ports/SkFontHost_FreeType.cpp
+@@ -1120,6 +1120,16 @@ void SkScalerContext_FreeType::generateImage(const SkGlyph& glyph) {
+     FT_Outline* outline = &fFace->glyph->outline;
++    /* VeraDroid-Mini-KPW4 v6.2: micro-embolden non-bold body text [18px..40px] */
++    const SkScalar text_px = fRec.fTextSize;
++    const bool is_bold = (fFace->style_flags & FT_STYLE_FLAG_BOLD) != 0 ||
++                         ((fRec.fFlags & SkScalerContext::kEmbolden_Flag) != 0);
++    if (!is_bold && text_px >= SkIntToScalar(18) && text_px <= SkIntToScalar(40)) {
++        /* 0.25 px in 26.6 fixed point = 16 units; preserves glyph advance */
++        FT_Outline_EmboldenXY(outline, 16, 16);
++    }
+     generateGlyphImage(fFace, glyph, fMatrix22);
+ }
+
+--- a/external/skia/include/core/SkGraphics.h
++++ b/external/skia/include/core/SkGraphics.h
+@@ -22,6 +22,9 @@
++#ifndef SK_DEFAULT_FONT_CACHE_LIMIT
++#define SK_DEFAULT_FONT_CACHE_LIMIT (8 * 1024 * 1024)
++#endif
++#ifndef SK_DEFAULT_FONT_CACHE_COUNT_LIMIT
++#define SK_DEFAULT_FONT_CACHE_COUNT_LIMIT 16384
++#endif
+
+--- a/frameworks/base/core/jni/android/graphics/SkiaCanvas.cpp
++++ b/frameworks/base/core/jni/android/graphics/SkiaCanvas.cpp
+@@ -420,6 +420,13 @@ void SkiaCanvas::drawBitmap(const SkBitmap& bitmap, float srcLeft, float srcTop,
+         float dstLeft, float dstTop, float dstRight, float dstBottom,
+         const SkPaint* paint) {
++    const float dstW = dstRight - dstLeft;
++    const float dstH = dstBottom - dstTop;
++    if (dstW >= 96.0f || dstH >= 96.0f) {
++        /* Mark frame as containing illustration/cover so bridge selects GC16 + Blue Noise */
++        vdaMarkCurrentFrameHasImage();
++    }
+     SkRect srcRect = SkRect::MakeLTRB(srcLeft, srcTop, srcRight, srcBottom);
+     SkRect dstRect = SkRect::MakeLTRB(dstLeft, dstTop, dstRight, dstBottom);
+     mCanvas->drawBitmapRect(bitmap, srcRect, dstRect, paint);
+ }
