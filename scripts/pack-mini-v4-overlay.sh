@@ -139,6 +139,10 @@ mkdir -p "$ROOT/bin" "$ROOT/boot/lib" || die "cannot create $ROOT"
 cp "$V4/vdsqueeze"          "$ROOT/bin/vdsqueeze"          || die "copy vdsqueeze"
 cp "$V4/veradroid-epd"      "$ROOT/bin/veradroid-epd"      || die "copy veradroid-epd"
 cp "$V4/veradroid-input"    "$ROOT/bin/veradroid-input"    || die "copy veradroid-input"
+if [ -s "$V4/veradroidd" ]; then
+    cp "$V4/veradroidd"     "$ROOT/bin/veradroidd"         || die "copy veradroidd"
+    chmod +x                "$ROOT/bin/veradroidd"
+fi
 cp "$V4/libvdshim.so"       "$ROOT/bin/libvdshim.so"       || die "copy libvdshim.so"
 cp "$HB/vdctl"              "$ROOT/bin/vdctl"              || die "copy vdctl"
 cp "$HB/vdlifeline"         "$ROOT/bin/vdlifeline"         || die "copy vdlifeline"

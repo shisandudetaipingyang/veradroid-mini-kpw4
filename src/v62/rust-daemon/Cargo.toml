@@ -1,8 +1,8 @@
 [package]
 name = "veradroidd"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
-description = "VeraDroid-Mini-KPW4 v6.2 zero-fork Rust host control plane & ring monitor"
+description = "VeraDroid-Mini-KPW4 v6.2 zero-fork Rust host control plane & real supervisor"
 
 [profile.release]
 opt-level = "z"

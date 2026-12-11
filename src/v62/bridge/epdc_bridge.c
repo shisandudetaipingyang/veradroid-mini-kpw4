@@ -1,17 +1,20 @@
 /*
  * src/v62/bridge/epdc_bridge.c
- * VeraDroid-Mini-KPW4 v6.2 EPDC Display Bridge Core:
- *   - 4KB lock-free epdc_ring consumer with cross-container shared futex
+ * VeraDroid-Mini-KPW4 v6.2 EPDC Display Bridge Core (Production-Hardened):
+ *   - Real Linux i.MX6 mxc_epdc_fb ioctl submission (MXCFB_SEND_UPDATE + MXCFB_WAIT_FOR_UPDATE_COMPLETE)
+ *   - Real /dev/fb0 geometry probe via FBIOGET_FSCREENINFO (line_length stride) & FBIOGET_VSCREENINFO
+ *   - Asynchronous completion thread so in_flight == 1 genuinely coalesces arriving frames during 272ms LUT
  *   - Cacheable RAM Y8 shadow buffer + 128-bit NEON row fingerprints (ZERO /dev/fb0 reads)
- *   - 3-tier temperature-adaptive EMA waveform scheduler (DU / DU4 / GC16)
- *   - Two-stage page turn: DU4 instant text -> 480ms idle silent GL16/GLR16 refine
- *   - Strict in-flight == 1 LUT anti-collision gate with union_bbox coalescing
- *   - T2/T3/T4 click probe recording & epdc_busy_until_ns for ART interstitial GC
+ *   - 3-tier temperature-adaptive EMA (updated ONLY from real measured hardware/callback durations)
+ *   - Two-stage page turn: DU4 instant text -> 480ms idle silent GL16 refine
  * Strictly IDIV_COUNT=0.
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/futex.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,27 +24,59 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-#include <linux/futex.h>
 
 #include "vda/epdc_ring.h"
 #include "vda/vda_neon_ops.h"
 
-/* KPW4 mxc_epdc_fb waveform constants */
+/* KPW4 i.MX6 Linux 4.1.15-lab126 mxcfb ABI (exact kernel struct sizes) */
 #define VDA_WF_DU     1u
 #define VDA_WF_GC16   2u
 #define VDA_WF_GL16   5u
 #define VDA_WF_GLR16  6u
 #define VDA_WF_DU4    7u
 
-/* Fixed-point timing constants (no division) */
-#define VDA_MICRO_MERGE_NS      18000000ULL   /* 18 ms micro-merge window after ACTION_UP */
-#define VDA_REFINE_IDLE_NS     480000000ULL   /* 480 ms idle before silent GL16 refine */
-#define VDA_FULL_FLASH_PAGES    18u           /* Full GC16 clear every 18 text pages */
+#define VDA_UPDATE_MODE_PARTIAL 0u
+#define VDA_UPDATE_MODE_FULL    1u
+#define VDA_TEMP_USE_AMBIENT    0x1000
 
-/* 70% area threshold: 1072*1448 = 1,552,256; 70% ~= 1,086,579 */
-#define VDA_FULLSCREEN_COLLAPSE_PX 1086579u
-/* 25% area threshold: 1,552,256 >> 2 = 388,064 */
-#define VDA_SMALL_WIDGET_MAX_PX     388064u
+struct vda_mxcfb_rect {
+    uint32_t top;
+    uint32_t left;
+    uint32_t width;
+    uint32_t height;
+};
+
+struct vda_mxcfb_alt_buffer_data {
+    uint32_t phys_addr;
+    uint32_t width;
+    uint32_t height;
+    struct vda_mxcfb_rect alt_update_region;
+};
+
+struct vda_mxcfb_update_data {
+    struct vda_mxcfb_rect update_region;
+    uint32_t waveform_mode;
+    uint32_t update_mode;
+    uint32_t update_marker;
+    int32_t  temp;
+    uint32_t flags;
+    int32_t  dither_mode;
+    int32_t  quant_bit;
+    struct vda_mxcfb_alt_buffer_data alt_buffer_data;
+};
+
+struct vda_mxcfb_marker_data {
+    uint32_t update_marker;
+    uint32_t collision_test;
+};
+
+#define VDA_MXCFB_SEND_UPDATE              _IOW('F', 0x2E, struct vda_mxcfb_update_data)
+#define VDA_MXCFB_WAIT_FOR_UPDATE_COMPLETE _IOWR('F', 0x2F, struct vda_mxcfb_marker_data)
+
+#define VDA_REFINE_IDLE_NS          480000000ULL /* 480 ms idle before silent GL16 refine */
+#define VDA_FULL_FLASH_PAGES        18u          /* Full GC16 clear every 18 text pages */
+#define VDA_FULLSCREEN_COLLAPSE_PX  1086579u     /* ~70% of 1072*1448 */
+#define VDA_SMALL_WIDGET_MAX_PX      388064u     /* 25% of 1072*1448 */
 
 extern const uint8_t *vda_blue_noise_table(void);
 
@@ -58,23 +93,36 @@ struct VdaEmaState {
 
 struct VdaBridgeCtx {
     struct VdaEpdcRingPage *ring;
-    const uint16_t         *canvas_rgb565[2]; /* Ping-Pong RGB_565 */
-    uint8_t                *shadow_y8;        /* Cacheable RAM shadow (1072*1448) */
+    const uint16_t         *canvas_rgb565[2];
+    uint8_t                *shadow_y8;
     uint32_t                row_hash[VDA_PANEL_HEIGHT][4];
     uint8_t                *fb0_wc;           /* Write-Combining /dev/fb0 (WRITE-ONLY!) */
     int                     fb0_fd;
-    int                     dry_run;          /* 1 = unit-test / simulation backend */
+    uint32_t                fb_stride;        /* Real finfo.line_length (defaults to 1072) */
+    uint32_t                fb_bpp;           /* Real vinfo.bits_per_pixel (8/16/32) */
+    int                     dry_run;
 
     struct VdaEmaState      ema;
     uint32_t                pages_since_flash;
     uint32_t                update_marker;
-    uint8_t                 in_flight;
+    VDA_ATOMIC(uint32_t)    in_flight;        /* True async in-flight gate (0 or 1) */
     uint8_t                 refine_pending;
     uint64_t                refine_due_ns;
     struct VdaBbox          pending_bbox;
     struct VdaBbox          refine_bbox;
     uint16_t                pending_flags;
     uint32_t                pending_buf_idx;
+
+    /* Async completion worker for real MXCFB_WAIT_FOR_UPDATE_COMPLETE */
+    pthread_t               wait_tid;
+    pthread_mutex_t         wait_mu;
+    pthread_cond_t          wait_cv;
+    uint8_t                 wait_thread_started;
+    uint8_t                 wait_shutdown;
+    uint8_t                 wait_has_job;
+    uint32_t                wait_marker;
+    uint32_t                wait_wfm;
+    uint64_t                wait_t3_ns;
 
     /* Optional mock callback for unit tests (returns simulated duration_us) */
     uint32_t (*submit_cb)(void *user, const struct VdaBbox *box, uint32_t waveform, uint32_t marker);
@@ -91,7 +139,6 @@ static inline void vda_bbox_reset(struct VdaBbox *b) {
     b->x0 = 0; b->y0 = 0; b->x1 = 0; b->y1 = 0; b->valid = 0;
 }
 
-/* Expand bbox to 8px-aligned boundaries using bitmasks (IDIV_COUNT=0) */
 static inline void vda_bbox_union(struct VdaBbox *dst, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     if (w == 0 || h == 0) return;
     uint32_t ax0 = (uint32_t)x & ~7u;
@@ -102,10 +149,8 @@ static inline void vda_bbox_union(struct VdaBbox *dst, uint16_t x, uint16_t y, u
     if (ay1 > VDA_PANEL_HEIGHT) ay1 = VDA_PANEL_HEIGHT;
 
     if (!dst->valid) {
-        dst->x0 = (uint16_t)ax0;
-        dst->y0 = (uint16_t)ay0;
-        dst->x1 = (uint16_t)ax1;
-        dst->y1 = (uint16_t)ay1;
+        dst->x0 = (uint16_t)ax0; dst->y0 = (uint16_t)ay0;
+        dst->x1 = (uint16_t)ax1; dst->y1 = (uint16_t)ay1;
         dst->valid = 1;
     } else {
         if (ax0 < dst->x0) dst->x0 = (uint16_t)ax0;
@@ -113,7 +158,6 @@ static inline void vda_bbox_union(struct VdaBbox *dst, uint16_t x, uint16_t y, u
         if (ax1 > dst->x1) dst->x1 = (uint16_t)ax1;
         if (ay1 > dst->y1) dst->y1 = (uint16_t)ay1;
     }
-
     uint32_t area = (uint32_t)(dst->x1 - dst->x0) * (uint32_t)(dst->y1 - dst->y0);
     if (area >= VDA_FULLSCREEN_COLLAPSE_PX) {
         dst->x0 = 0; dst->y0 = 0;
@@ -121,7 +165,6 @@ static inline void vda_bbox_union(struct VdaBbox *dst, uint16_t x, uint16_t y, u
     }
 }
 
-/* Fixed-point EMA update: alpha = 1/4 via arithmetic right shift (IDIV_COUNT=0) */
 void vda_ema_update(struct VdaEmaState *ema, uint32_t waveform, uint32_t measured_us) {
     uint32_t *slot = &ema->ema_du4_us;
     if (waveform == VDA_WF_DU) {
@@ -158,6 +201,50 @@ uint32_t vda_select_waveform(struct VdaBridgeCtx *ctx, const struct VdaBbox *box
     return VDA_WF_DU4;
 }
 
+/* Async EPDC wait thread: blocks on MXCFB_WAIT_FOR_UPDATE_COMPLETE while main thread coalesces */
+static void *vda_wait_thread_fn(void *arg) {
+    struct VdaBridgeCtx *ctx = (struct VdaBridgeCtx *)arg;
+    for (;;) {
+        pthread_mutex_lock(&ctx->wait_mu);
+        while (!ctx->wait_has_job && !ctx->wait_shutdown) {
+            pthread_cond_wait(&ctx->wait_cv, &ctx->wait_mu);
+        }
+        if (ctx->wait_shutdown) {
+            pthread_mutex_unlock(&ctx->wait_mu);
+            break;
+        }
+        uint32_t marker = ctx->wait_marker;
+        uint32_t wfm    = ctx->wait_wfm;
+        uint64_t t3     = ctx->wait_t3_ns;
+        ctx->wait_has_job = 0;
+        pthread_mutex_unlock(&ctx->wait_mu);
+
+        struct vda_mxcfb_marker_data md;
+        md.update_marker = marker;
+        md.collision_test = 0;
+        int rc = ioctl(ctx->fb0_fd, VDA_MXCFB_WAIT_FOR_UPDATE_COMPLETE, &md);
+        uint64_t t4 = vda_now_ns();
+
+        if (ctx->ring) {
+            atomic_store_explicit(&ctx->ring->probe.t4_done_ns, t4, memory_order_relaxed);
+        }
+        if (rc == 0 && t4 > t3) {
+            /* Fixed-point ns -> us without division: (ns * 4294967ULL) >> 32 ~= ns / 1000 */
+            uint32_t meas_us = (uint32_t)(((t4 - t3) * 4294967ULL) >> 32);
+            if (meas_us >= 10000u && meas_us <= 3000000u) {
+                vda_ema_update(&ctx->ema, wfm, meas_us);
+                if (ctx->ring) {
+                    atomic_store_explicit(&ctx->ring->telemetry.ema_du_us, ctx->ema.ema_du_us, memory_order_relaxed);
+                    atomic_store_explicit(&ctx->ring->telemetry.ema_du4_us, ctx->ema.ema_du4_us, memory_order_relaxed);
+                    atomic_store_explicit(&ctx->ring->telemetry.ema_gc16_us, ctx->ema.ema_gc16_us, memory_order_relaxed);
+                }
+            }
+        }
+        atomic_store_explicit(&ctx->in_flight, 0u, memory_order_release);
+    }
+    return NULL;
+}
+
 int vda_bridge_init(struct VdaBridgeCtx *ctx, struct VdaEpdcRingPage *ring,
                     const uint16_t *canvas0, const uint16_t *canvas1,
                     uint8_t *fb0_wc, int fb0_fd, int dry_run) {
@@ -167,15 +254,37 @@ int vda_bridge_init(struct VdaBridgeCtx *ctx, struct VdaEpdcRingPage *ring,
     ctx->canvas_rgb565[1] = canvas1;
     ctx->fb0_wc = fb0_wc;
     ctx->fb0_fd = fb0_fd;
+    ctx->fb_stride = VDA_PANEL_WIDTH;
+    ctx->fb_bpp = 8u;
     ctx->dry_run = dry_run;
 
-    /* Initial KPW4 Carta physical baselines (us) */
+    /* Probe real /dev/fb0 line_length and bpp when fb0_fd is open */
+    if (fb0_fd >= 0) {
+        struct fb_fix_screeninfo finfo;
+        struct fb_var_screeninfo vinfo;
+        if (ioctl(fb0_fd, FBIOGET_FSCREENINFO, &finfo) == 0 && finfo.line_length >= VDA_PANEL_WIDTH) {
+            ctx->fb_stride = finfo.line_length;
+        }
+        if (ioctl(fb0_fd, FBIOGET_VSCREENINFO, &vinfo) == 0 && vinfo.bits_per_pixel > 0) {
+            ctx->fb_bpp = vinfo.bits_per_pixel;
+        }
+    }
+
     ctx->ema.ema_du_us   = 177000u;
     ctx->ema.ema_du4_us  = 272000u;
     ctx->ema.ema_gc16_us = 460000u;
+    atomic_store_explicit(&ctx->in_flight, 0u, memory_order_relaxed);
 
     ctx->shadow_y8 = (uint8_t *)calloc(1, VDA_Y8_FRAME_SZ);
     if (!ctx->shadow_y8) return -ENOMEM;
+
+    if (!dry_run && fb0_fd >= 0) {
+        pthread_mutex_init(&ctx->wait_mu, NULL);
+        pthread_cond_init(&ctx->wait_cv, NULL);
+        if (pthread_create(&ctx->wait_tid, NULL, vda_wait_thread_fn, ctx) == 0) {
+            ctx->wait_thread_started = 1;
+        }
+    }
 
     if (ring) {
         atomic_store_explicit(&ring->telemetry.ema_du_us, ctx->ema.ema_du_us, memory_order_relaxed);
@@ -186,15 +295,20 @@ int vda_bridge_init(struct VdaBridgeCtx *ctx, struct VdaEpdcRingPage *ring,
 }
 
 void vda_bridge_destroy(struct VdaBridgeCtx *ctx) {
+    if (ctx->wait_thread_started) {
+        pthread_mutex_lock(&ctx->wait_mu);
+        ctx->wait_shutdown = 1;
+        pthread_cond_signal(&ctx->wait_cv);
+        pthread_mutex_unlock(&ctx->wait_mu);
+        pthread_join(ctx->wait_tid, NULL);
+        pthread_cond_destroy(&ctx->wait_cv);
+        pthread_mutex_destroy(&ctx->wait_mu);
+        ctx->wait_thread_started = 0;
+    }
     free(ctx->shadow_y8);
     ctx->shadow_y8 = NULL;
 }
 
-/*
- * Process dirty rows using NEON single-pass RGB_565->Y8 + 128-bit row hash.
- * Unchanged rows are skipped completely (zero WC writes to /dev/fb0).
- * Returns tightened dirty bounding box in out_dirty (valid=0 if empty frame).
- */
 void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
                                  const struct VdaBbox *in_box, uint16_t flags,
                                  struct VdaBbox *out_dirty) {
@@ -218,26 +332,24 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
             new_hash[1] == ctx->row_hash[y][1] &&
             new_hash[2] == ctx->row_hash[y][2] &&
             new_hash[3] == ctx->row_hash[y][3]) {
-            continue; /* Identical row -> skip WC write */
+            continue;
         }
 
-        /* Apply print-grade pipeline on changed rows only */
         if (bn) {
             vda_neon_blue_noise_dither_row(row_tmp, bn + ((y & 63u) << 6), VDA_PANEL_WIDTH);
         } else {
             vda_apply_gamma_lut_row(row_tmp, vda_gamma_lut_day, VDA_PANEL_WIDTH);
         }
 
-        /* Update Cacheable RAM shadow + fingerprint */
         memcpy(ctx->shadow_y8 + (y * VDA_PANEL_WIDTH), row_tmp, VDA_PANEL_WIDTH);
         ctx->row_hash[y][0] = new_hash[0];
         ctx->row_hash[y][1] = new_hash[1];
         ctx->row_hash[y][2] = new_hash[2];
         ctx->row_hash[y][3] = new_hash[3];
 
-        /* Sequential burst write to Write-Combining /dev/fb0 (NEVER read fb0_wc!) */
+        /* Write to WC /dev/fb0 respecting real finfo.line_length stride (NEVER read fb0_wc!) */
         if (ctx->fb0_wc) {
-            memcpy(ctx->fb0_wc + (y * VDA_PANEL_WIDTH), row_tmp, VDA_PANEL_WIDTH);
+            memcpy(ctx->fb0_wc + (y * ctx->fb_stride), row_tmp, VDA_PANEL_WIDTH);
         }
 
         if (y < min_y) min_y = (uint16_t)y;
@@ -254,29 +366,49 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
     }
 }
 
-/*
- * Single dispatch step: drains all queued ring events (coalescing intermediate
- * frames if LUT is busy), runs NEON diff, submits at most 1 in-flight EPDC
- * update, updates EMA + T3/T4 probes + epdc_busy_until_ns, and schedules
- * silent GL16 second-stage refinement.
- */
+static int vda_submit_real_mxcfb(struct VdaBridgeCtx *ctx, const struct VdaBbox *box,
+                                 uint32_t wf, uint32_t marker, uint64_t t3) {
+    struct vda_mxcfb_update_data upd;
+    memset(&upd, 0, sizeof(upd));
+    upd.update_region.left   = box->x0;
+    upd.update_region.top    = box->y0;
+    upd.update_region.width  = (uint32_t)(box->x1 - box->x0);
+    upd.update_region.height = (uint32_t)(box->y1 - box->y0);
+    upd.waveform_mode        = wf;
+    upd.update_mode          = (wf == VDA_WF_GC16) ? VDA_UPDATE_MODE_FULL : VDA_UPDATE_MODE_PARTIAL;
+    upd.update_marker        = marker;
+    upd.temp                 = VDA_TEMP_USE_AMBIENT;
+
+    if (ioctl(ctx->fb0_fd, VDA_MXCFB_SEND_UPDATE, &upd) < 0) {
+        return -errno;
+    }
+    if (ctx->wait_thread_started) {
+        atomic_store_explicit(&ctx->in_flight, 1u, memory_order_release);
+        pthread_mutex_lock(&ctx->wait_mu);
+        ctx->wait_marker  = marker;
+        ctx->wait_wfm     = wf;
+        ctx->wait_t3_ns   = t3;
+        ctx->wait_has_job = 1;
+        pthread_cond_signal(&ctx->wait_cv);
+        pthread_mutex_unlock(&ctx->wait_mu);
+    }
+    return 0;
+}
+
 int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
     struct VdaRingSlot ev;
     int submitted = 0;
 
     if (!ctx->ring) return 0;
 
-    /* Suspend handshake: drain and acknowledge */
     if (atomic_load_explicit(&ctx->ring->suspended, memory_order_acquire)) {
         atomic_store_explicit(&ctx->ring->suspended_ack, 1u, memory_order_release);
         return 0;
     }
     atomic_store_explicit(&ctx->ring->suspended_ack, 0u, memory_order_release);
 
-    /* Drain ring; coalesce multiple commits into pending_bbox (LUT anti-collision) */
     while (vda_ring_dequeue(ctx->ring, &ev)) {
         if (ev.type == VDA_EV_TOUCH_DOWN || ev.type == VDA_EV_TOUCH_UP) {
-            /* Cancel pending silent refine on new user touch */
             ctx->refine_pending = 0;
             continue;
         }
@@ -298,8 +430,7 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
         }
     }
 
-    /* Submit coalesced frame if any */
-    if (ctx->pending_bbox.valid && !ctx->in_flight) {
+    if (ctx->pending_bbox.valid && !atomic_load_explicit(&ctx->in_flight, memory_order_acquire)) {
         struct VdaBbox actual_dirty;
         uint32_t bidx = ctx->pending_buf_idx & 1u;
 
@@ -315,35 +446,33 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
             uint64_t t3 = now_ns ? now_ns : vda_now_ns();
             uint32_t marker = ++ctx->update_marker;
 
-            /* Publish T3 and EPDC busy window for ART interstitial GC */
             atomic_store_explicit(&ctx->ring->probe.t3_ioctl_ns, t3, memory_order_relaxed);
             atomic_store_explicit(&ctx->ring->probe.last_waveform, wf, memory_order_relaxed);
             atomic_store_explicit(&ctx->ring->epdc_busy_until_ns,
                                   t3 + ((uint64_t)est_us * 1000ULL),
                                   memory_order_release);
 
-            ctx->in_flight = 1;
-            uint32_t meas_us = est_us;
             if (ctx->submit_cb) {
-                meas_us = ctx->submit_cb(ctx->submit_user, &actual_dirty, wf, marker);
+                atomic_store_explicit(&ctx->in_flight, 1u, memory_order_release);
+                uint32_t meas_us = ctx->submit_cb(ctx->submit_user, &actual_dirty, wf, marker);
+                atomic_store_explicit(&ctx->in_flight, 0u, memory_order_release);
+                uint64_t t4 = now_ns ? (t3 + (uint64_t)meas_us * 1000ULL) : vda_now_ns();
+                atomic_store_explicit(&ctx->ring->probe.t4_done_ns, t4, memory_order_relaxed);
+                vda_ema_update(&ctx->ema, wf, meas_us);
+                atomic_store_explicit(&ctx->ring->telemetry.ema_du_us, ctx->ema.ema_du_us, memory_order_relaxed);
+                atomic_store_explicit(&ctx->ring->telemetry.ema_du4_us, ctx->ema.ema_du4_us, memory_order_relaxed);
+                atomic_store_explicit(&ctx->ring->telemetry.ema_gc16_us, ctx->ema.ema_gc16_us, memory_order_relaxed);
+            } else if (!ctx->dry_run && ctx->fb0_fd >= 0) {
+                (void)vda_submit_real_mxcfb(ctx, &actual_dirty, wf, marker, t3);
             }
-            ctx->in_flight = 0;
 
-            uint64_t t4 = now_ns ? (t3 + (uint64_t)meas_us * 1000ULL) : vda_now_ns();
-            atomic_store_explicit(&ctx->ring->probe.t4_done_ns, t4, memory_order_relaxed);
             atomic_fetch_add_explicit(&ctx->ring->telemetry.frames_pushed, 1u, memory_order_relaxed);
 
-            vda_ema_update(&ctx->ema, wf, meas_us);
-            atomic_store_explicit(&ctx->ring->telemetry.ema_du_us, ctx->ema.ema_du_us, memory_order_relaxed);
-            atomic_store_explicit(&ctx->ring->telemetry.ema_du4_us, ctx->ema.ema_du4_us, memory_order_relaxed);
-            atomic_store_explicit(&ctx->ring->telemetry.ema_gc16_us, ctx->ema.ema_gc16_us, memory_order_relaxed);
-
-            /* Arm two-stage silent GL16 refinement after DU4 text page turn */
             if (wf == VDA_WF_DU4 &&
                 (atomic_load_explicit(&ctx->ring->eink_opt_flags, memory_order_relaxed) & VDA_OPT_TWO_STAGE_PG)) {
                 ctx->refine_pending = 1;
                 ctx->refine_bbox = actual_dirty;
-                ctx->refine_due_ns = t4 + VDA_REFINE_IDLE_NS;
+                ctx->refine_due_ns = t3 + ((uint64_t)est_us * 1000ULL) + VDA_REFINE_IDLE_NS;
             } else if (wf == VDA_WF_GC16 || wf == VDA_WF_GL16) {
                 ctx->refine_pending = 0;
             }
@@ -351,17 +480,18 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
         }
         vda_bbox_reset(&ctx->pending_bbox);
         ctx->pending_flags = 0;
-    } else if (ctx->refine_pending && !ctx->in_flight) {
+    } else if (ctx->refine_pending && !atomic_load_explicit(&ctx->in_flight, memory_order_acquire)) {
         uint64_t cur = now_ns ? now_ns : vda_now_ns();
         if (cur >= ctx->refine_due_ns) {
             uint32_t marker = ++ctx->update_marker;
-            uint32_t meas_us = ctx->ema.ema_gc16_us;
-            ctx->in_flight = 1;
             if (ctx->submit_cb) {
-                meas_us = ctx->submit_cb(ctx->submit_user, &ctx->refine_bbox, VDA_WF_GL16, marker);
+                atomic_store_explicit(&ctx->in_flight, 1u, memory_order_release);
+                uint32_t meas_us = ctx->submit_cb(ctx->submit_user, &ctx->refine_bbox, VDA_WF_GL16, marker);
+                atomic_store_explicit(&ctx->in_flight, 0u, memory_order_release);
+                vda_ema_update(&ctx->ema, VDA_WF_GL16, meas_us);
+            } else if (!ctx->dry_run && ctx->fb0_fd >= 0) {
+                (void)vda_submit_real_mxcfb(ctx, &ctx->refine_bbox, VDA_WF_GL16, marker, cur);
             }
-            ctx->in_flight = 0;
-            vda_ema_update(&ctx->ema, VDA_WF_GL16, meas_us);
             atomic_fetch_add_explicit(&ctx->ring->telemetry.refine_pushed, 1u, memory_order_relaxed);
             ctx->refine_pending = 0;
             submitted = 1;
@@ -371,10 +501,9 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
     return submitted;
 }
 
-/* Cross-container futex wait (NO FUTEX_PRIVATE_FLAG) */
 int vda_bridge_wait_event(struct VdaEpdcRingPage *ring, uint32_t expected_seq, uint32_t timeout_ms) {
     struct timespec ts;
-    ts.tv_sec  = (time_t)(timeout_ms >> 10); /* Approximate sec without division for idle wait */
+    ts.tv_sec  = (time_t)(timeout_ms >> 10);
     ts.tv_nsec = (long)((timeout_ms & 1023u) * 1000000u);
     if (ts.tv_nsec >= 1000000000L) {
         ts.tv_sec++;

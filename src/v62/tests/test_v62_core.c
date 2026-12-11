@@ -3,6 +3,7 @@
  * Comprehensive unit & property test suite for VeraDroid-Mini-KPW4 v6.2 core.
  */
 #include <assert.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,17 +41,28 @@ struct VdaBridgeCtx {
     uint32_t                row_hash[VDA_PANEL_HEIGHT][4];
     uint8_t                *fb0_wc;
     int                     fb0_fd;
+    uint32_t                fb_stride;
+    uint32_t                fb_bpp;
     int                     dry_run;
     struct VdaEmaState      ema;
     uint32_t                pages_since_flash;
     uint32_t                update_marker;
-    uint8_t                 in_flight;
+    VDA_ATOMIC(uint32_t)    in_flight;
     uint8_t                 refine_pending;
     uint64_t                refine_due_ns;
     struct VdaBbox          pending_bbox;
     struct VdaBbox          refine_bbox;
     uint16_t                pending_flags;
     uint32_t                pending_buf_idx;
+    pthread_t               wait_tid;
+    pthread_mutex_t         wait_mu;
+    pthread_cond_t          wait_cv;
+    uint8_t                 wait_thread_started;
+    uint8_t                 wait_shutdown;
+    uint8_t                 wait_has_job;
+    uint32_t                wait_marker;
+    uint32_t                wait_wfm;
+    uint64_t                wait_t3_ns;
     uint32_t (*submit_cb)(void *user, const struct VdaBbox *box, uint32_t waveform, uint32_t marker);
     void     *submit_user;
 };

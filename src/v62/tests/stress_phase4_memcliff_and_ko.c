@@ -47,18 +47,16 @@ static void test_kernel_fastpath_safety_model(void) {
     cfg.enabled = 1;
     cfg.next_slot_valid = 1;
     cfg.prev_slot_valid = 1;
-    cfg.next_phys_addr = 0x88000000u;
-    cfg.prev_phys_addr = 0x88200000u;
     cfg.waveform_mode = 7u; /* DU4 */
     cfg.heartbeat_ttl_ms = 5000u;
     cfg.next_box.x_min = 700; cfg.next_box.x_max = 1071; cfg.next_box.y_min = 120; cfg.next_box.y_max = 1320;
     cfg.prev_box.x_min = 0;   cfg.prev_box.x_max = 350;  cfg.prev_box.y_min = 120; cfg.prev_box.y_max = 1320;
 
-    /* 1. Hit next_box -> fires once and clears next_slot_valid (single-shot) */
+    /* 1. Hit next_box -> selects kernel DMA slot 0 and clears next_slot_valid (single-shot) */
     assert(cfg.enabled && cfg.next_slot_valid && in_box(900, 700, &cfg.next_box));
-    uint32_t fired_phys = cfg.next_phys_addr;
+    uint32_t selected_slot = 0u;
     cfg.next_slot_valid = 0;
-    assert(fired_phys == 0x88000000u);
+    assert(selected_slot == 0u);
     /* Second rapid tap on same box -> must NOT double-fire */
     assert(!cfg.next_slot_valid);
 

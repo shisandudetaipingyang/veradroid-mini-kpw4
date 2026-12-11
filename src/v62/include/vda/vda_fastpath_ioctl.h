@@ -6,6 +6,8 @@
 
 #define VDA_FASTPATH_DEV      "/dev/vda_fastpath"
 #define VDA_FP_MAGIC          'V'
+#define VDA_FP_SLOT_COUNT     2u          /* 0=next page, 1=prev page (kernel-owned DMA) */
+#define VDA_FP_SLOT_SIZE      (1072u * 1448u)
 
 struct vda_fp_hitbox {
     __u16 x_min;
@@ -14,14 +16,16 @@ struct vda_fp_hitbox {
     __u16 y_max;
 };
 
-/* User-space registers cached Y8 phys addresses, hitboxes, and heartbeat */
+/*
+ * Security: userspace NEVER passes raw physical addresses.
+ * Kernel allocates 2 coherent DMA buffers (VDA_FP_SLOT_COUNT * VDA_FP_SLOT_SIZE)
+ * exposed to userspace via mmap(/dev/vda_fastpath). Userspace only sets valid flags.
+ */
 struct vda_fp_config {
     __u32 enabled;            /* 1=enable kernel fastpath, 0=fallback to SF */
-    __u32 next_slot_valid;    /* Next-page Y8 cache valid */
-    __u32 prev_slot_valid;    /* Prev-page Y8 cache valid */
-    __u32 next_phys_addr;     /* Physical/DMA address of next-page Y8 */
-    __u32 prev_phys_addr;     /* Physical/DMA address of prev-page Y8 */
-    __u32 waveform_mode;      /* Recommended waveform (e.g. WAVEFORM_MODE_DU4) */
+    __u32 next_slot_valid;    /* Kernel DMA slot 0 (next page) populated */
+    __u32 prev_slot_valid;    /* Kernel DMA slot 1 (prev page) populated */
+    __u32 waveform_mode;      /* Recommended waveform (e.g. WAVEFORM_MODE_DU4 = 7) */
     __u32 ema_duration_ms;    /* Current temperature-calibrated EMA duration */
     __u32 heartbeat_ttl_ms;   /* Safety watchdog TTL (auto-disable if expired) */
     struct vda_fp_hitbox next_box; /* Right-side page-forward hitbox */
