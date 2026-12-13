@@ -31,6 +31,24 @@ else
     fail "Mini packer defaults or boost"
 fi
 
+if awk '
+    /^type lifeline_arm / {life=NR}
+    /^type safety_preflight / {safe=NR}
+    /^cpu_gov_set performance / {boost=NR}
+    /^sh .*stop.sh --stale / {stop=NR}
+    /^storage_mount / {mount=NR}
+    /^    weread_bugly_prune$/ {prep=NR}
+    /^FRAMEWORK_AFTER_SAVE=boot_notice$/ {notice=NR}
+    /^framework_stop / {ui=NR}
+    /^container_start / {start=NR}
+    END {exit !(life && life<safe && safe<boost && boost<stop && stop<mount &&
+                mount<prep && prep<notice && notice<ui && ui<start)}
+' "$boot/veradroid.sh"; then
+    ok "rescue and preflight precede boost, stale cleanup, mount and UI stop"
+else
+    fail "cold boot safety order"
+fi
+
 # 2. usbrelease_is_vd_cmd classifier includes v6.2 binaries and protects Kindle daemons
 # shellcheck source=/dev/null
 . "$HERE/host/boot/lib/usbrelease.sh"

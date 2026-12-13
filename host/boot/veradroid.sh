@@ -321,7 +321,13 @@ if ! mkdir $W/starting 2>/dev/null; then
     t "stale start lock (pid ${op:-?}), taking over"
 fi
 echo $$ > $W/starting/pid
-trap 'rm -f $W/starting/pid; rmdir $W/starting 2>/dev/null' EXIT
+_boot_boost=0
+start_cleanup() {
+    if [ "$_boot_boost" = 1 ]; then cpu_gov_restore force 2>/dev/null || true; fi
+    rm -f "$W/starting/pid"
+    rmdir "$W/starting" 2>/dev/null
+}
+trap start_cleanup 0
 # 上一次的 stop.sh 还没跑完：等它（最多 120 秒），否则它之后的清理会拆掉这一轮刚建好的东西
 sp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null); i=0
 while [ -n "$sp" ] && [ "$sp" != "$$" ] && [ "$sp" != "$PPID" ] && kill -0 "$sp" 2>/dev/null && grep -q stop /proc/$sp/cmdline 2>/dev/null; do
@@ -335,42 +341,58 @@ done
 # vd-lifeline + vd-safety: arm rescue SSH & check preflight before stopping Kindle UI
 type lifeline_arm >/dev/null 2>&1 && lifeline_arm
 type safety_preflight >/dev/null 2>&1 && { safety_preflight || { t "safety: preflight refused, staying in the Kindle UI"; exit 1; }; }
+_boot_boost=1
+cpu_gov_set performance 2>/dev/null || true
 sh $VD/boot/stop.sh --stale >/dev/null 2>&1
+# Stale cleanup can restore the previous governor and cancel its timer.
+[ -f "$W/cpu_gov.state" ] || cpu_gov_set performance 2>/dev/null || true
 rm -f $SYS/settings.app $W/appprof.pkg      # 上次运行时某个应用的显示参数：冷启动从桌面开始
 storage_mount || { vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
 settings_load
-if [ "${APP:-home}" = "home" ] && [ -n "${SINGLE_APP:-}" ] && [ "$SINGLE_APP" != "none" ]; then APP=$SINGLE_APP; fi
+if [ "${APP:-home}" = "home" ] && single_app_active; then APP=$SINGLE_APP; fi
+_wx_ready=0
 # Pre-mount WeRead telemetry/log/code_cache tmpfs BEFORE Android init (2nd+ boot) so zero cold-boot log writes hit slow eMMC
 if [ "${SINGLE_APP:-}" = "com.tencent.weread.eink" ] && [ -d "$SYS/data/data/com.tencent.weread.eink" ] && [ ! -L "$SYS/data/data/com.tencent.weread.eink" ]; then
     _wx_root="$SYS/data/data/com.tencent.weread.eink"
     weread_bugly_prune
     _wx_mounted=""
+    _wx_ready=1
+    # Each target occurs once. Scan the mount table once for the whole batch.
+    _wx_existing=$(awk '$3 == "tmpfs" {printf " %s ", $2}' /proc/mounts 2>/dev/null) || { _wx_existing=unknown; _wx_ready=0; }
+    [ -d "$_wx_root/files/xlog" ] && [ ! -L "$_wx_root/files/xlog" ] || _wx_ready=0
     for _wx_spec in files/xlog:8m files/tlog:2m files/bugly:2m app_bugly:2m files/beacon:2m files/mars:2m code_cache:2m; do
         _wx_rel=${_wx_spec%%:*}; _wx_sz=${_wx_spec#*:}
         _wx_d="$_wx_root/$_wx_rel"
+        case "$_wx_rel" in files/*) [ ! -L "$_wx_root/files" ] || { _wx_ready=0; continue; } ;; esac
         [ -d "$_wx_d" ] && [ ! -L "$_wx_d" ] || continue
-        grep -q " $_wx_d tmpfs " /proc/mounts 2>/dev/null && continue
+        case "$_wx_existing" in unknown) break ;; *" $_wx_d "*) continue ;; esac
         _wx_ug=$(stat -c '%u:%g' "$_wx_d" 2>/dev/null)
         _wx_u=${_wx_ug%%:*}; _wx_g=${_wx_ug#*:}
         case "$_wx_u:$_wx_g" in
             [0-9]*:[0-9]*)
-                case "$_wx_u$_wx_g" in *[!0-9]*) ;; *)
+                case "$_wx_u$_wx_g" in *[!0-9]*) _wx_ready=0 ;; *)
                     mount -t tmpfs -o "size=$_wx_sz,mode=0700,uid=$_wx_u,gid=$_wx_g" tmpfs "$_wx_d" 2>/dev/null &&
-                        _wx_mounted="${_wx_mounted:+$_wx_mounted }$_wx_rel($_wx_sz)" || true ;;
+                        _wx_mounted="${_wx_mounted:+$_wx_mounted }$_wx_rel($_wx_sz)" || _wx_ready=0 ;;
                 esac ;;
+            *) _wx_ready=0 ;;
         esac
     done
+    unset _wx_existing
     [ -n "$_wx_mounted" ] && t "[turbo] pre-mounted WeRead tmpfs: $_wx_mounted"
     type weread_cache_guard >/dev/null 2>&1 && weread_cache_guard || true
 fi
-type cpu_gov_set >/dev/null 2>&1 && cpu_gov_set performance 2>/dev/null || true
 kmod_load
-[ -d $R ] && [ -e $R/init -o -f $R/.demo ] || { type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "no system image at $R"; vd_notice "VeraDroid：找不到系统文件，请重新运行安装脚本" "VeraDroid: system files missing, run the installer again"; exit 1; }
+[ -d $R ] && [ -e $R/init -o -f $R/.demo ] || { t "no system image at $R"; vd_notice "VeraDroid：找不到系统文件，请重新运行安装脚本" "VeraDroid: system files missing, run the installer again"; exit 1; }
 # 只在模拟器上验证过的机型：独立的看护进程（开机超时 / 启动脚本中途死掉时自己回到 Kindle）+ 开机后自检（tester.sh）
 test_begin
-FRAMEWORK_AFTER_SAVE='splash_begin 正在准备 3'
-framework_stop || { type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "cannot pause kindle ui"; vd_notice "VeraDroid：没能暂停 Kindle 界面，没有启动" "VeraDroid: could not pause the Kindle UI, not started"; exit 1; }
-splash_update 12
+# Paint only after Kindle's framebuffer snapshot. Overlap rendering with UI shutdown.
+boot_notice() {
+    ( splash_begin 正在启动 3 || eips 1 2 "Starting VeraDroid..." ) </dev/null &
+    _notice_pid=$!
+}
+FRAMEWORK_AFTER_SAVE=boot_notice
+framework_stop || { t "cannot pause kindle ui"; vd_notice "VeraDroid：没能暂停 Kindle 界面，没有启动" "VeraDroid: could not pause the Kindle UI, not started"; exit 1; }
+[ -z "${_notice_pid:-}" ] || wait "$_notice_pid" 2>/dev/null || true
 splash_after_stop &
 [ -x "$FBINK" ] || { t "no fbink; continuing with framebuffer/eips fallback"; FBINK=; }
 display_prepare
@@ -385,9 +407,10 @@ type appprof_density_boot >/dev/null 2>&1 && appprof_density_boot
 touch_setup
 # 找不到触摸屏就不要继续：Android 起来也操作不了，而 Kindle 界面已经停了。恢复 Kindle 界面后退出。
 input_start || { type safety_fail >/dev/null 2>&1 && safety_fail "input_start failed"; t "no usable touch screen: stopping"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：找不到触摸屏，没有启动" "VeraDroid: no usable touch screen, not started"; exit 1; }
-echo "androidboot.hardware=kindle androidboot.zygote=zygote32" > $W/cmdline
+_cmdline="androidboot.hardware=kindle androidboot.zygote=zygote32"
 # 没有 net 命名空间：系统和 Kindle 共用网络，让 netd / 以太网服务进 hostnet 模式（只读、不改 Kindle 的网络）
-hostns && echo "androidboot.hardware=kindle androidboot.zygote=zygote32 androidboot.vdhostnet=1" > $W/cmdline
+hostns && _cmdline="$_cmdline androidboot.vdhostnet=1"
+echo "$_cmdline" > "$W/cmdline"
 # 时区跟 Kindle 一致：init 开机时从 /data/property/persist.sys.timezone 读。按 Kindle 时区文件里的规则找真实的时区名
 # （夏令时、+05:30 这类非整点都对），找不到才按当前偏移（tz.sh）
 tz_prepare
@@ -417,6 +440,7 @@ start_helpers
 # Whole-image auto updater (disabled by default in VeraDroid Mini; set AUTO_UPDATE=1 in mini-config.conf to enable)
 [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x "$VD/boot/lib/auto-update.sh" ] && cp "$VD/boot/lib/auto-update.sh" "$W/auto-update.sh.tmp" 2>/dev/null && mv -f "$W/auto-update.sh.tmp" "$W/auto-update.sh" && ( cd / && exec setsid sh $W/auto-update.sh ) </dev/null >/dev/null 2>&1 &
 after_boot &
+_boot_boost=0  # after_boot now owns restoration (PW4 also has a 150s cap)
 echo $! > $W/afterboot.pid    # legacy：stop.sh 要能停掉它（见 stop.sh）
 t "started"
 vd_slog "started (container up, android booting)"

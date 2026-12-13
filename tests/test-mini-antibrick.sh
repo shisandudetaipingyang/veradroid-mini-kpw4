@@ -569,6 +569,80 @@ if ! grep -q 'send-trim-memory com.veradroid.mini' "$_lib/watchdog.sh" &&
 else notok "panel protection"; fi
 
 if (
+    . "$_lib/afterboot.sh"
+    W=$TMPROOT/fastboot VD=$TMPROOT/fastboot SYS=$TMPROOT/fastboot
+    X=$W
+    mkdir -p "$W/apps"
+    echo $$ > "$W/pid"
+    echo $$ > "$W/container.pid"
+    SINGLE_APP=com.tencent.weread.eink
+    _wx_ready=1
+    t() { :; }
+    binder_repair() { :; }
+    pidof() { echo 42; }
+    vd_in() { echo mock_native; }
+    mock_native() { [ "$1 $2" = "/system/bin/getprop sys.boot_completed" ] && echo 1; }
+    adb_sh() {
+        case "$1" in
+            *init.svc.mediacodec*) echo __BOOT__ ;;
+            *monkey*) echo launch >> "$W/order"; echo __SA_UP__ ;;
+            *) echo unexpected >> "$W/order" ;;
+        esac
+    }
+    safety_ok() {
+        [ "$(cat "$W/ss.pid")" = 42 ] && [ -s "$W/booted" ] || exit 1
+        echo safe >> "$W/order"
+    }
+    single_app_active() { [ "$SINGLE_APP" != none ]; }
+    mini_preinstall_apk_pending() { return 1; }
+    pkg_installed() { return 0; }
+    reading_tcp_on() { :; }
+    dns_apply() { echo dns >> "$W/order"; }
+    weread_xlog_tmpfs() { exit 1; }
+    appprof_fg() { echo profile >> "$W/order"; }
+    epd_send() { echo "$1" >> "$W/order"; }
+    sleep() { echo tick >> "$W/order"; }
+    lmk_tune() { echo deferred >> "$W/order"; echo 999 > "$W/pid"; }
+    boot_data_check() { exit 1; }
+    LOG=$W/log
+    after_boot
+    [ "$(xargs < "$W/order")" = "safe dns launch profile ADAPTIVE HOLD NOBLACK tick tick tick tick tick tick tick tick deferred" ] || exit 1
+    echo $$ > "$W/pid"
+    : > "$W/order"
+    sleep() { echo 999 > "$W/container.pid"; }
+    after_boot
+    [ "$(xargs < "$W/order")" = "safe dns launch profile ADAPTIVE HOLD NOBLACK" ] || exit 1
+    echo $$ > "$W/container.pid"
+    : > "$W/order"
+    ab_housekeeping() { echo deferred >> "$W/order"; }
+    : > "$W/apps/update.apk"
+    after_boot
+    [ "$(xargs < "$W/order")" = "safe FULL deferred" ] || exit 1
+    vd_in() { return 1; }
+    adb_sh() { [ "$1" = 'getprop sys.boot_completed' ] && printf '1\r\n'; }
+    ab_boot_completed
+); then ok "kiosk safety, DNS, profile, delayed work, replacement and APK order"; else notok "kiosk boot order"; fi
+
+if (
+    . "$_lib/afterboot.sh"
+    SYS=$TMPROOT/boot-settings
+    mkdir -p "$SYS/data"
+    ABV=build1 SLIM=1
+    slim_after_boot() { echo slim >> "$SYS/calls"; }
+    t() { :; }
+    adb_sh() { echo setting >> "$SYS/calls"; [ -f "$SYS/ready" ]; }
+    ab_persistent_settings
+    : > "$SYS/ready"
+    ab_persistent_settings
+    ab_persistent_settings
+    ABV=build2
+    ab_persistent_settings
+    SLIM=0
+    ab_persistent_settings
+    [ "$(xargs < "$SYS/calls")" = "slim setting slim setting slim setting slim setting" ]
+); then ok "settings retry and cache by build and SLIM"; else notok "persistent boot settings"; fi
+
+if (
     W=$TMPROOT/gov; mkdir -p "$W"
     sed 's|/sys/devices/system/cpu/cpu\*/cpufreq/scaling_governor|"$W/governor"|g' "$_lib/memory.sh" > "$W/mock.sh"
     . "$W/mock.sh"

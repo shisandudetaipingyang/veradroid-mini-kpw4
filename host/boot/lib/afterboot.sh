@@ -31,7 +31,8 @@ home_aot() {
 # 老机型线是在那之前分出来的，一直没有。每次开机都看：先在宿主侧读 settings_secure.xml（不起 JVM），不是 1 才写。
 unknown_sources_allow() {
     grep -qs 'name="install_non_market_apps" value="1"' $SYS/data/system/users/0/settings_secure.xml && return 0
-    adb_sh 'settings put secure install_non_market_apps 1' >/dev/null 2>&1 && t "after_boot: install_non_market_apps=1 (unknown sources allowed)"
+    adb_sh 'settings put secure install_non_market_apps 1' >/dev/null 2>&1 || return 1
+    t "after_boot: install_non_market_apps=1 (unknown sources allowed)"
     return 0
 }
 adb_sh() {
@@ -452,10 +453,7 @@ single_app_boot() {
         adb_sh 'am start -n com.veradroid.mini/.KioskActivity' >/dev/null 2>&1 || true
         return 0
     fi
-    type single_app_shortcut_sync >/dev/null 2>&1 && single_app_shortcut_sync
-    single_app_cache_prune
-    weread_xlog_tmpfs
-    single_app_slim || true
+    [ "${_wx_ready:-0}" = 1 ] || weread_xlog_tmpfs
     # Batch pre-launch guards (SegmentService, optional audio stop) + pidof/monkey dispatch into 1 adb_sh round-trip.
     _sa_cmd=""
     if [ "$SINGLE_APP" = "com.tencent.weread.eink" ]; then
@@ -487,7 +485,7 @@ single_app_boot() {
     # Direct-Boot Layer 3 safety net: defer boot-fail-count reset to a 60s stability check
     if [ "$_sa_up" = 1 ] && [ -f "$VD/state/boot-fail-count" ]; then
         t "[direct-boot] $SINGLE_APP running, scheduling 60s stability check before resetting boot-fail-count"
-        ( sleep 60; [ -f "$W/pid" ] && kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null && adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1 && { printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true; sync 2>/dev/null || true; t "[direct-boot] 60s stability confirmed, boot-fail-count reset to 0"; } ) </dev/null >>"$LOG" 2>&1 &
+        ( sleep 60; ab_pid_matches "$W/pid" "$P" && adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1 && { printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true; sync 2>/dev/null || true; t "[direct-boot] 60s stability confirmed, boot-fail-count reset to 0"; } ) </dev/null >>"$LOG" 2>&1 &
     fi
     if [ "$_sa_up" = 1 ]; then
         read -r _sa_time _ < /proc/uptime
@@ -705,24 +703,60 @@ mini_installing_flag_clear() {
 
 # stop.sh 正在跑（它把自己的 pid 写在 /tmp/veradroid-stop.pid）：after_boot 不再往后台分新的子 shell
 ab_stopping() { ab_sp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null); [ -n "$ab_sp" ] && kill -0 "$ab_sp" 2>/dev/null; }
+# This tree uses W/pid. Honor an additional container owner when supplied.
+ab_pid_matches() {
+    case "$2" in ''|0|*[!0-9]*) return 1 ;; esac
+    _ab_pid=
+    read -r _ab_pid 2>/dev/null < "$1" || [ -n "$_ab_pid" ] || return 1
+    [ "$_ab_pid" = "$2" ] && kill -0 "$2" 2>/dev/null
+}
+
+ab_live() {
+    ab_pid_matches "$W/pid" "$P0" || return 1
+    if [ -n "${_ab_owner:-}" ]; then ab_pid_matches "$W/container.pid" "$_ab_owner" || return 1; fi
+    [ ! -f /tmp/veradroid-mini-stop.pid ] || ! ab_stopping
+}
+
+ab_boot_completed() {
+    # Run the native binary in the validated container without ART or a guest shell.
+    if _ab_pref=$(vd_in) && [ -n "$_ab_pref" ] &&
+       _ab_bc=$($_ab_pref /system/bin/getprop sys.boot_completed 2>/dev/null); then
+        case "$_ab_bc" in 1) return 0 ;; ''|0) return 1 ;; esac
+    fi
+    [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ]
+}
+
+ab_delay() {
+    _ab_left=$1
+    while [ "$_ab_left" -gt 0 ] || [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ]; do
+        ab_live || return 1
+        sleep 1
+        _ab_left=$((_ab_left - 1))
+    done
+    ab_live
+}
+
 after_boot() {
     type fastio_publish >/dev/null 2>&1 && fastio_publish
     # Re-assert binder before waiting — covers init races that hide the node.
     binder_repair 2>/dev/null || true
-    local i=0 w=1 n t0 el P0
+    i=0
     MEDIA_STOPPED=
     _ab_nosec=0; grep -q '^Seccomp:' /proc/self/status 2>/dev/null || _ab_nosec=1
-    t0=$(cut -d. -f1 /proc/uptime); P0=$(cat $W/pid 2>/dev/null)
+    read -r t0 _ < /proc/uptime
+    t0=${t0%%.*}
+    P0=$(cat "$W/pid" 2>/dev/null) || return 0
+    _ab_owner=
+    if [ -f "$W/container.pid" ]; then
+        _ab_owner=$(cat "$W/container.pid" 2>/dev/null)
+        [ -n "$_ab_owner" ] || return 0
+    fi
     # First boot after an upgrade re-dexopts every app: wait up to 30 min with adaptive cadence
     # (1s for first 60s to cut post-boot_completed overshoot, 2s until 5 min, then 10s).
     while :; do
-        # Re-read live pid each iteration (container may have been restarted; shell $P goes stale).
-        P=$(cat $W/pid 2>/dev/null)
-        [ -n "$P" ] && kill -0 "$P" 2>/dev/null || return 0
-        # Android was restarted while we waited: the new start has its own after_boot.
-        [ -z "$P0" ] || [ "$P" = "$P0" ] || return 0
-        [ -n "$P0" ] || P0=$P
-        # Single adb_sh per poll: check boot_completed and (on no-seccomp 4.1 kernels) stop mediacodec/mediaextractor once.
+        ab_live || return 0
+        P=$P0
+        # Keep the combined media-stop probe on no-seccomp 4.1 kernels.
         if [ -z "$MEDIA_STOPPED" ] && [ "$_ab_nosec" = 1 ]; then
             _ab_poll=$(adb_sh 'bc=$(getprop sys.boot_completed); [ "$bc" = 1 ] && echo __BOOT__; if [ -n "$(getprop init.svc.mediacodec)" ]; then setprop ctl.stop mediacodec; setprop ctl.stop mediaextractor; echo __MC_STOP__; fi' 2>/dev/null || true)
             case "$_ab_poll" in
@@ -732,9 +766,10 @@ after_boot() {
                 *__BOOT__*) break ;;
             esac
         else
-            [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
+            ab_boot_completed && break
         fi
-        el=$(( $(cut -d. -f1 /proc/uptime) - t0 ))
+        read -r el _ < /proc/uptime
+        el=$(( ${el%%.*} - t0 ))
         [ $el -ge 1800 ] && { type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true; t "after_boot: boot not completed after ${el}s"; return 0; }
         if [ $el -ge 300 ]; then w=10; n=6
         elif [ $el -ge 60 ]; then w=2; n=15
@@ -744,27 +779,87 @@ after_boot() {
         [ $((i % n)) -eq 0 ] && t "after_boot: still waiting for boot_completed (${el}s)"
         sleep $w
     done
+    ab_live || return 0
     t "after_boot: boot completed"
-    rm -f $SYS/sysfont.try       # 带着系统字体开机完成了（container.sh 的 sysfont_prepare）
-    type lock_reset_check >/dev/null 2>&1 && lock_reset_check   # USB 上的锁屏密码重置文件（lock.sh）
-    boot_data_check
-    type media_rw >/dev/null 2>&1 && media_rw       # 书 / 媒体目录（VeraDroid-Media）的可写层（media.sh；bind 风格，和 pw6 / k49 一样）
-    type media_verify >/dev/null 2>&1 && media_verify   # VeraDroid-Media 各目录的文件个数没少（media.sh）
     # Establish this session's PID before enabling restart detection.
     _ab_ss=$(pidof system_server 2>/dev/null) || _ab_ss=
     echo "${_ab_ss%% *}" > "$W/ss.pid"
-    if [ -n "$_ab_ss" ]; then
-        ( lmk_tune ) </dev/null >>"$LOG" 2>&1 &
-    fi
-    cut -d. -f1 /proc/uptime > $W/booted     # compile.sh：开机完成一分钟后才开始后台预编译（看门狗）
+    read -r _ab_now _ < /proc/uptime
+    echo "${_ab_now%%.*}" > "$W/booted"
     type safety_ok >/dev/null 2>&1 && safety_ok
+    rm -f "$SYS/sysfont.try"
+    _ab_early=0
+    # Pending installs may replace the target. Finish them before starting it.
+    if single_app_active && ! mini_preinstall_apk_pending; then
+        _ab_early=1
+        for _ab_apk in "$VD/apps"/*.apk; do
+            if [ -f "$_ab_apk" ]; then _ab_early=0; break; fi
+        done
+    fi
+    if [ "$_ab_early" = 1 ]; then
+        mini_installing_flag_clear
+        ab_dispatch
+        # Stay in the original background process tracked by stop.sh (afterboot.pid).
+        ab_delay 8 || return 0
+    else
+        epd_send FULL
+    fi
+    ab_housekeeping
+}
+
+ab_dispatch() {
+    # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
+    reading_tcp_on
+    dns_apply
+    single_app_boot || true
+    type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true
+    # Guarantee ADAPTIVE + HOLD + NOBLACK are pushed to veradroid-epd on every boot
+    if type epd_send >/dev/null 2>&1; then
+        epd_send ADAPTIVE "${KFB_ADAPTIVE:-0}" 2>/dev/null || true
+        epd_send HOLD "${KFB_HOLD:-0}" 2>/dev/null || true
+        type epd_send_scroll >/dev/null 2>&1 && epd_send_scroll || true
+        epd_send NOBLACK 2>/dev/null || true
+    fi
+    type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
+    type reading_wifi_tick >/dev/null 2>&1 && reading_wifi_tick || true
+}
+
+ab_persistent_settings() {
+    _ab_stamp="$SYS/data/.vd-slim-sources"
+    _ab_key="$ABV:${SLIM:-1}"
+    if [ -n "$ABV" ] && [ -f "$_ab_stamp" ] &&
+       [ "$(cat "$_ab_stamp" 2>/dev/null)" = "$_ab_key" ]; then return 0; fi
+    rm -f "$_ab_stamp" 2>/dev/null || true
+    _ab_ok=1
+    slim_after_boot || _ab_ok=0
+    unknown_sources_allow || _ab_ok=0
+    if [ "$_ab_ok" = 1 ] && [ -n "$ABV" ]; then
+        printf '%s\n' "$_ab_key" > "$_ab_stamp"
+    fi
+}
+
+ab_housekeeping() {
+    ab_live || return 0
+    if [ -n "$_ab_ss" ]; then
+        if [ "$_ab_early" = 1 ]; then
+            lmk_tune
+        else
+            ( lmk_tune ) </dev/null >>"$LOG" 2>&1 &
+        fi
+    fi
+    ab_live || return 0
+    type lock_reset_check >/dev/null 2>&1 && lock_reset_check   # USB 上的锁屏密码重置文件（lock.sh）
+    boot_data_check
+    ab_live || return 0
+    type media_rw >/dev/null 2>&1 && media_rw       # 书 / 媒体目录（VeraDroid-Media）的可写层（media.sh；bind 风格，和 pw6 / k49 一样）
+    ab_live || return 0
+    type media_verify >/dev/null 2>&1 && media_verify   # VeraDroid-Media 各目录的文件个数没少（media.sh）
+    ab_live || return 0
     type safety_backup_auto >/dev/null 2>&1 && safety_backup_auto
     # 审计 r108 #12：这个版本开过机了。reclaim.sh 只在这之后一天才清更新留下的回退副本（rootfs.bak / host.bak）；
     # 只在 boot-ok 不比 version 新时重写，所以它的时间就是“更新以后第一次成功开机”
     if [ ! -f $VD/state/boot-ok ] || [ ! $VD/state/boot-ok -nt $SYS/version ]; then mkdir -p $VD/state 2>/dev/null; : > $VD/state/boot-ok 2>/dev/null; fi
-    # 有些机型/模拟器上 epd 收不到 Android 首帧，splash_end 的 FULL 也可能落在 e-ink 尚未就绪时；
-    # 开机完成后再强制一次整页 GC16，避免停在原生 Kindle/黑屏。
-    epd_send FULL
+    ab_live || return 0
     # 下面这些都是写进 Android 数据库后就一直有效的设置（settings / pm disable）。每个版本只做一次；
     # 合并为单次 adb_sh 减少容器进入开销。
     ABV=$(cat $SYS/version 2>/dev/null); ABM=$SYS/data/.vd-afterboot
@@ -798,9 +893,11 @@ after_boot() {
             _ab_retry=1
         fi
     fi
-    slim_after_boot
-    unknown_sources_allow
+    ab_live || return 0
+    ab_persistent_settings
+    ab_live || return 0
     proc_limit_apply  # 机型文件的 PROC_LIMIT（memory.sh）：同样不持久
+    ab_live || return 0
     trust_unlock      # 剪贴板可读（见 trust_unlock）
     for _md in "$SYS/data/media" "$SYS/data/media/0"; do
         [ ! -L "$_md" ] && [ -d "$_md" ] && chmod 777 "$_md" 2>/dev/null   # init / vold 会把它们改回 770，传书和读书应用都要能进去
@@ -826,6 +923,7 @@ Paperwhite 6 / Colorsoft 用 pw6 的包，其他机型（PW5、KT5、KT6、Scrib
 结果写在这个文件夹的 result.txt 里。
 RDME
     fi
+    ab_live || return 0
     upload_dir_fix || t "after_boot: upload staging dir $SYS/data/media/0/.upload is not usable ($(ls -ldn $SYS/data/media/0/.upload 2>&1))"
     # 桌面的主题 / 状态目录 .vdhome：系统重装后 VeraHome 的 uid 可能变了（Scribe 2 模拟器实测 u0_a4 -> u0_a2），
     # 目录还属于旧 uid 时壁纸 / 自定义图标写不进去。每次开机把它交给当前的 VeraHome。
@@ -865,6 +963,7 @@ RDME
     else
         _ab_dx=interpret-only
     fi
+    ab_live || return 0
     adb_sh "cmd package set-home-activity com.veradroid.mini/.KioskActivity; setprop pm.dexopt.install $_ab_dx; setprop pm.dexopt.bg-dexopt $_ab_dx" >/dev/null 2>&1
     # 系统自带的 WebView（Chromium 52，读 /data/local/tmp/webview-command-line，调试版系统才有这个口子）。
     # 镜像里有空 GLES2（libGLESv2_vdnull，docs/webview-nogpu.md）时：不能 --disable-gpu——那样 WebView 不建同步合成器，
@@ -878,7 +977,18 @@ RDME
         echo "webview --skip-gpu-data-loading --disable-gpu" > $SYS/data/local/tmp/webview-command-line
     fi
     chmod 644 $SYS/data/local/tmp/webview-command-line
-    local d=$VD/apps f
+    ab_live || return 0
+    # A USB drop during the grace period belongs to the next boot. Never
+    # replace the foreground reader from a delayed maintenance pass.
+    if [ "$_ab_early" = 0 ]; then
+        ab_install_pending
+        ab_live || return 0
+    fi
+    ab_finish_setup
+}
+
+ab_install_pending() {
+    d=$VD/apps
     # 装好后删不掉的安装包（KT6 / Scribe 5.17+ 的加密存储上，中文文件名的 rm 会失败：用户诊断 632015，
     # 每次进 Android 都把微信读书重装一遍，正在看书时被强制关掉）：按 名字 大小 修改时间 记下，以后跳过
     APK_DONE=$SYS/data/.vd-apk-done
@@ -886,6 +996,7 @@ RDME
     apk_done_has() { [ -f "$APK_DONE" ] && grep -qxF "$(apk_key "$1")" "$APK_DONE"; }
     for f in "$d"/*.apk; do
         [ -f "$f" ] || continue
+        ab_live || return 0
         if apk_done_has "$f"; then t "after_boot: $(basename "$f") was installed before (file could not be removed), skip"; continue; fi
         # Never replace the system MiniStub/VeraIME with a data-app copy on every boot, and skip VeraHome.apk in Mini.
         case "$(basename "$f")" in
@@ -963,6 +1074,7 @@ RDME
         [ -d "$_ad" ] && [ ! -L "$_ad" ] || continue
         for f in "$_ad"/*.apk; do
             [ -f "$f" ] || continue
+            ab_live || return 0
             mini_installing_flag_set
             _ab_bn=$(basename "$f")
             _ab_sig="${_ab_bn}:$(apk_size "$f")"
@@ -1017,6 +1129,9 @@ RDME
     done
     mini_installing_flag_clear
     rmdir "$SYS/preinstall" 2>/dev/null || true
+}
+
+ab_finish_setup() {
     # 输入法：VeraIME 装好后确保在已启用列表中；仅当默认输入法为空或所属包已卸载时才设为默认，保留用户第三方输入法
     if [ -n "$AB_ONCE" ] && pkg_installed com.veradroid.ime; then
         adb_sh 'ime=com.veradroid.ime/.VeraImeService
@@ -1032,41 +1147,34 @@ RDME
                 settings put secure default_input_method "$ime"
             fi' >/dev/null 2>&1 || _ab_retry=1
     fi
-    # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
-    reading_tcp_on
-    dns_apply
-    single_app_boot || true
-    type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true
-    type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
-    type reading_wifi_tick >/dev/null 2>&1 && reading_wifi_tick || true
-    # Guarantee ADAPTIVE + HOLD + NOBLACK are pushed to veradroid-epd on every boot
-    if type epd_send >/dev/null 2>&1; then
-        epd_send ADAPTIVE "${KFB_ADAPTIVE:-0}" 2>/dev/null || true
-        epd_send HOLD "${KFB_HOLD:-0}" 2>/dev/null || true
-        type epd_send_scroll >/dev/null 2>&1 && epd_send_scroll || true
-        epd_send NOBLACK 2>/dev/null || true
+    ab_live || return 0
+    if [ "$_ab_early" = 0 ]; then
+        ab_dispatch
+        ab_delay 12 || return 0
     fi
-    # One worker, tied to this container. Keep package changes off the launch path.
-    (
-        sleep 12
-        ab_stopping && exit 0
-        [ "$P0" = "$(cat "$W/pid" 2>/dev/null)" ] && kill -0 "$P0" 2>/dev/null || exit 0
-        [ ! -f "$W/frozen" ] && [ ! -f "$W/saver_frozen" ] || exit 0
-        after_boot_maintenance
-    ) </dev/null >>"$LOG" 2>&1 &
+    after_boot_maintenance
 }
 
 after_boot_maintenance() {
+    ab_live || return 0
     if [ -n "$_ab_trim_cmd" ]; then
         adb_sh "$_ab_trim_cmd" >/dev/null 2>&1 || _ab_retry=1
     fi
-    if [ -f "$W/single_app.started" ]; then
+    ab_live || return 0
+    if [ -f "$W/single_app.started" ] && single_app_active; then
+        type single_app_shortcut_sync >/dev/null 2>&1 && single_app_shortcut_sync
+        single_app_cache_prune
+        ab_live || return 0
+        single_app_slim || true
+        ab_live || return 0
         single_app_cleanup
     fi
     # 12 / 24 小时制跟 Kindle（tz.sh；值没变就不写）
     type time_format_apply >/dev/null 2>&1 && time_format_apply
     type tz_sync_live >/dev/null 2>&1 && tz_sync_live       # 开机前按偏移猜的时区，后台已经查到准确名字时换掉
+    ab_live || return 0
     shizuku_start
+    ab_live || return 0
     # Avoid 56s app_process CPU storm on subsequent boots when bootblock already completed
     if [ ! -f "$SYS/data/.vd-bootblock.done" ] || [ -n "$AB_ONCE" ]; then
         type boot_block_apply >/dev/null 2>&1 && ! ab_stopping && boot_block_apply && : > "$SYS/data/.vd-bootblock.done"
@@ -1106,7 +1214,12 @@ lmk_tune() {
         [ -S "$s" ] && break
         _ab_sleep_ms "$_lm_ms"
     done
-    i=0; while [ ! -S "$s" ] && [ $i -lt 29 ]; do sleep 1; i=$((i + 1)); done
+    i=0
+    while [ ! -S "$s" ] && [ $i -lt 29 ]; do
+        [ -z "${P0:-}" ] || ab_live || return 0
+        sleep 1
+        i=$((i + 1))
+    done
     if [ -S "$s" ]; then
         "$VD/bin/vdlmk" "$s" 2048:0 3072:100 4096:200 8192:300 14336:900 16384:906 >>$LOG 2>&1 \
             && t "lmk: lmkd thresholds set" || t "lmk: vdlmk failed"
