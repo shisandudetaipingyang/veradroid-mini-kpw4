@@ -25,7 +25,6 @@
     .global vda_neon_blue_noise_dither_row
     .type   vda_neon_blue_noise_dither_row, %function
 vda_neon_blue_noise_dither_row:
-    push        {r4, lr}
     lsrs        r2, r2, #4              @ r2 = width_px >> 4 (IDIV_COUNT=0)
     beq         .Lbn_done
 
@@ -36,44 +35,41 @@ vda_neon_blue_noise_dither_row:
     vshr.u8     q9, q9, #4
     vshr.u8     q10, q10, #4
     vshr.u8     q11, q11, #4
-    vmov.u8     q12, #0xF0              @ 4-bit quantization mask
 
-    mov         r3, #0                  @ tile selector 0..3 (x >> 4) & 3
+    lsrs        r3, r2, #2
+    beq         .Lbn_tail
 
+.Lbn_loop64:
+    pld         [r0, #128]
+    mov         r1, r0
+    vld1.8      {q0, q1}, [r1]!
+    vld1.8      {q2, q3}, [r1]
+    vqadd.u8    q0, q0, q8
+    vqadd.u8    q1, q1, q9
+    vqadd.u8    q2, q2, q10
+    vqadd.u8    q3, q3, q11
+    vsri.8      q0, q0, #4              @ copy high nibble into low nibble
+    vsri.8      q1, q1, #4
+    vsri.8      q2, q2, #4
+    vsri.8      q3, q3, #4
+    vst1.8      {q0, q1}, [r0]!
+    vst1.8      {q2, q3}, [r0]!
+    subs        r3, r3, #1
+    bne         .Lbn_loop64
+
+.Lbn_tail:
+    ands        r2, r2, #3
+    beq         .Lbn_done
 .Lbn_loop16:
-    pld         [r0, #64]
-    vld1.8      {q0}, [r0]              @ Load 16 Y8 pixels
-
-    /* Select matching 16-byte blue-noise slice (q8..q11) via branchless-friendly table */
-    and         r4, r3, #3
-    cmp         r4, #0
-    beq         .Lsel0
-    cmp         r4, #1
-    beq         .Lsel1
-    cmp         r4, #2
-    beq         .Lsel2
-    vmov        q1, q11
-    b           .Ldither
-.Lsel0:
-    vmov        q1, q8
-    b           .Ldither
-.Lsel1:
-    vmov        q1, q9
-    b           .Ldither
-.Lsel2:
-    vmov        q1, q10
-
-.Ldither:
-    vqadd.u8    q2, q0, q1              @ Saturating add: min(255, y + (bn >> 4))
-    vand        q2, q2, q12             @ Quantize to top 4 bits (0x00, 0x10, ..., 0xF0)
-    vshr.u8     q3, q2, #4              @ Replicate nibble: 0x00, 0x11, ..., 0xFF
-    vorr        q2, q2, q3
-    vst1.8      {q2}, [r0]!
-
-    add         r3, r3, #1
+    vld1.8      {q0}, [r0]
+    vqadd.u8    q0, q0, q8
+    vmov        q8, q9
+    vmov        q9, q10
+    vsri.8      q0, q0, #4
+    vst1.8      {q0}, [r0]!
     subs        r2, r2, #1
     bne         .Lbn_loop16
 
 .Lbn_done:
-    pop         {r4, pc}
+    bx          lr
     .size   vda_neon_blue_noise_dither_row, .-vda_neon_blue_noise_dither_row

@@ -79,6 +79,14 @@ _usbrel_count_holders() {
 }
 
 usbrelease_kill_holders() {
+    if [ "$USBREL_PROC" = /proc ] && [ -x "$USBREL_VD/bin/veradroidd" ] &&
+        _kh_report=$("$USBREL_VD/bin/veradroidd" usb-release /proc 2>/dev/null); then
+        _kh_total=${_kh_report##* killed=}
+        case "$_kh_total" in
+            ''|*[!0-9]*) ;;
+            *) printf '%s\n' "$_kh_total"; return 0 ;;
+        esac
+    fi
     _kh_anc=$(_usbrel_ancestors)
     _kh_killed=0
     for _kh_pass in 1 2; do
@@ -111,7 +119,8 @@ usbrelease_detach_loops() {
     while [ "$_dl_try" -lt 3 ]; do
         _dl_try=$((_dl_try + 1))
         _dl_left=0
-        _dl_list=$("$USBREL_LOSETUP" -a 2>/dev/null | awk -F: '/veradroid/ { print $1 }' || true)
+        _dl_raw=$("$USBREL_LOSETUP" -a 2>/dev/null) || return 1
+        _dl_list=$(printf '%s\n' "$_dl_raw" | awk -F: '/veradroid/ { print $1 }') || return 1
         [ -n "$_dl_list" ] || break
         for _dl_dev in $_dl_list; do
             if "$USBREL_LOSETUP" -d "$_dl_dev" 2>/dev/null; then
@@ -163,19 +172,22 @@ usbrelease_guard() {
     cd / 2>/dev/null || true
     _ug_killed=$(usbrelease_kill_holders)
     sync 2>/dev/null || true
-    _ug_loops=$(usbrelease_detach_loops)
+    _ug_loops=$(usbrelease_detach_loops) || _ug_loops=unknown
     _ug_vol=$(usbrelease_ensure_volumd) || _ug_vol=failed
     _ug_rem_holders=$(_usbrel_count_holders) || _ug_rem_holders=unknown
 
     # 后置计数
-    _ug_rem_loops=$("$USBREL_LOSETUP" -a 2>/dev/null | grep -c 'veradroid' || true)
+    _ug_rem_loops=unknown
+    if _ug_raw=$("$USBREL_LOSETUP" -a 2>/dev/null); then
+        _ug_rem_loops=$(printf '%s\n' "$_ug_raw" | awk '/veradroid/ { n++ } END { print n+0 }') || _ug_rem_loops=unknown
+    fi
     _ug_ready=1
-    [ "${_ug_rem_loops:-0}" -gt 0 ] && _ug_ready=0
+    [ "$_ug_loops" != unknown ] && [ "$_ug_rem_loops" = 0 ] || _ug_ready=0
     [ "$_ug_rem_holders" = 0 ] || _ug_ready=0
     case "$_ug_vol" in running|restarted) ;; *) _ug_ready=0 ;; esac
 
-    _usbrel_log "usb_ready=$_ug_ready killed=$_ug_killed loops_detached=$_ug_loops rem_loops=${_ug_rem_loops:-0} volumd=$_ug_vol rem_holders=$_ug_rem_holders"
+    _usbrel_log "usb_ready=$_ug_ready killed=$_ug_killed loops_detached=$_ug_loops rem_loops=$_ug_rem_loops volumd=$_ug_vol rem_holders=$_ug_rem_holders"
     printf 'usb_ready=%s killed=%s loops_detached=%s rem_loops=%s volumd=%s rem_holders=%s\n' \
-        "$_ug_ready" "$_ug_killed" "$_ug_loops" "${_ug_rem_loops:-0}" "$_ug_vol" "$_ug_rem_holders"
+        "$_ug_ready" "$_ug_killed" "$_ug_loops" "$_ug_rem_loops" "$_ug_vol" "$_ug_rem_holders"
     [ "$_ug_ready" = 1 ]
 }

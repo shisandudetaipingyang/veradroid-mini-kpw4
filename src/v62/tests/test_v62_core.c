@@ -39,6 +39,8 @@ struct VdaBridgeCtx {
     const uint16_t         *canvas_rgb565[2];
     uint8_t                *shadow_y8;
     uint32_t                row_hash[VDA_PANEL_HEIGHT][4];
+    uint16_t                hash_x0[VDA_PANEL_HEIGHT], hash_x1[VDA_PANEL_HEIGHT];
+    uint8_t                 hash_image[VDA_PANEL_HEIGHT];
     uint32_t                staged_hash[VDA_PANEL_HEIGHT][4];
     uint8_t                *fb0_wc;
     int                     fb0_fd;

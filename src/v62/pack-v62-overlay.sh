@@ -16,15 +16,16 @@ OUT_V62="$DIST/veradroid-mini-v6.2-kpw4-overlay.tar.gz"
 [ -s "$V62_ARM/veradroidd" ] || { echo "ERROR: missing $V62_ARM/veradroidd" >&2; exit 1; }
 [ -s "$V62_UP/veradroid-input" ] || { echo "ERROR: missing $V62_UP/veradroid-input" >&2; exit 1; }
 
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
 # Verify IDIV_COUNT=0 on both v6.2 binaries before packing
 for b in "$V62_ARM/veradroidd" "$V62_UP/veradroid-input"; do
-    idiv=$(arm-linux-gnueabihf-objdump -d "$b" | grep -cE '\b[su]div\b' || true)
+    arm-linux-gnueabihf-objdump -d "$b" > "$T/disasm" || exit $?
+    idiv=$(grep -cE '\b[su]div\b' "$T/disasm") || [ "$?" -eq 1 ]
     echo "PREPACK_IDIV $(basename "$b")=$idiv"
     [ "$idiv" -eq 0 ] || { echo "ERROR: IDIV > 0 in $b" >&2; exit 1; }
 done
-
-T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
 
 tar -xzf "$BASE_TAR" -C "$T"
 OV="$T/veradroid-mini-v4-kpw4-overlay"
@@ -76,5 +77,10 @@ ls -lh "$OUT_V62" "$MOCK_TGT/bin/veradroidd" "$MOCK_TGT/bin/veradroid-input"
 
 echo "=== Running offline gates (v6.2 + 63 anti-brick) ==="
 sh "$MINI/tests/test-v62-gate.sh"
-sh "$MINI/tests/test-mini-antibrick.sh" | tail -n 5
+sh "$MINI/tests/test-mini-antibrick.sh" > "$T/antibrick.log" || {
+    rc=$?
+    tail -n 30 "$T/antibrick.log" >&2
+    exit "$rc"
+}
+tail -n 5 "$T/antibrick.log"
 echo "PACK_V62_OVERLAY_PASS"

@@ -306,7 +306,9 @@ helpers_supervise() {
         fi
     fi
     # KINDLE_UI=stop 期间 vdkaf 顶替 com.lab126.kaf：异常退出后电源键会永久失灵，立即拉起
-    if [ "$(cat $FWD/mode 2>/dev/null)" = stop ] && [ -f $W/vdkaf.pid ] && ! alive $W/vdkaf.pid && [ ! -f $W/frozen ] && [ ! -f $W/restarting ] && [ ! -f $W/saver_frozen ] && [ ! -f $W/idlefz ] && type vdkaf_start >/dev/null 2>&1; then
+    _wd_mode=
+    IFS= read -r _wd_mode 2>/dev/null < "$FWD/mode" || :
+    if [ "$_wd_mode" = stop ] && [ -f $W/vdkaf.pid ] && ! alive $W/vdkaf.pid && [ ! -f $W/frozen ] && [ ! -f $W/restarting ] && [ ! -f $W/saver_frozen ] && [ ! -f $W/idlefz ] && type vdkaf_start >/dev/null 2>&1; then
         n=$(cat $W/vdkaf.restarts 2>/dev/null || echo 0)
         if [ "$n" -lt 5 ]; then
             echo $((n + 1)) > $W/vdkaf.restarts
@@ -343,7 +345,9 @@ wd_guard() {
         sleep ${WD_GUARD_S:-30}
         kill -0 "$P" 2>/dev/null || break
         [ -f $W/frozen ] || [ -f $W/restarting ] && break
-        wg_s=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null); [ -n "$wg_s" ] && kill -0 "$wg_s" 2>/dev/null && break
+        wg_s=
+        IFS= read -r wg_s 2>/dev/null < /tmp/veradroid-mini-stop.pid || :
+        [ -n "$wg_s" ] && kill -0 "$wg_s" 2>/dev/null && break
         alive $W/watchdog.pid && continue
         [ $wg_n -ge 5 ] && { t "guard: watchdog gone again after $wg_n restarts, giving up"; break; }
         wg_n=$((wg_n + 1))
@@ -357,11 +361,15 @@ wd_guard() {
 # 没冻结时每 BAT_POKE_S 秒（默认 60）、刚解冻后的第一轮，给电池写一条 change uevent，healthd 照常重读并广播；
 # 不用定时器、不挂唤醒源，冻结时不发（休眠不受影响）。
 bat_poke_tick() {
-    bp_now=$(cut -d. -f1 ${BAT_UPTIME:-/proc/uptime})
+    bp_now=
+    IFS=' .' read -r bp_now _bp_rest 2>/dev/null < "${BAT_UPTIME:-/proc/uptime}" || :
+    case "$bp_now" in ''|*[!0-9]*) return 0 ;; esac
     [ $((bp_now - ${BAT_POKE_T:-0})) -ge ${BAT_POKE_S:-180} ] || return 0
     BAT_POKE_T=$bp_now
     for bp_d in ${BAT_PS_DIR:-/sys/class/power_supply}/*; do
-        [ "$(cat $bp_d/type 2>/dev/null)" = Battery ] && [ -w $bp_d/uevent ] || continue
+        _bp_type=
+        IFS= read -r _bp_type 2>/dev/null < "$bp_d/type" || :
+        [ "$_bp_type" = Battery ] && [ -w $bp_d/uevent ] || continue
         # Oasis 2/3 & KPW4 max77796-battery/uevent 有 31 行属性（加内核头尾 35 对），原生 powerd parse_uevent 固定 32 槽无边界检查，写 change 会堆越界 SIGABRT
         [ "$(wc -l < $bp_d/uevent 2>/dev/null || echo 0)" -ge 28 ] && continue
         echo change > $bp_d/uevent 2>/dev/null
@@ -374,9 +382,12 @@ bat_poke_tick() {
 host_oom_protect() {
     [ -n "${HOST_OOM_ADJ--800}" ] || return 0
     for ho_n in cmd watchdog guard sleep input epd slirp vdkaf shutw bt usb vdmemd; do
-        ho_p=$(cat $W/$ho_n.pid 2>/dev/null)
+        ho_p=
+        IFS= read -r ho_p 2>/dev/null < "$W/$ho_n.pid" || :
         case "$ho_p" in ''|*[!0-9]*) continue ;; esac
-        [ "$(cat /proc/$ho_p/oom_score_adj 2>/dev/null)" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" > /proc/$ho_p/oom_score_adj 2>/dev/null
+        ho_adj=
+        IFS= read -r ho_adj 2>/dev/null < "/proc/$ho_p/oom_score_adj" || :
+        [ "$ho_adj" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" > /proc/$ho_p/oom_score_adj 2>/dev/null
     done
     type single_app_protect >/dev/null 2>&1 && single_app_protect 2>/dev/null || true
     return 0
@@ -446,25 +457,38 @@ single_app_guard() {
     do_exit
 }
 # Self-healing network guard: ensures hostnet is always valid (atomic write, never truncated)
-# and DNS is re-applied whenever wlan0 IP changes or link recovers. Zero subprocesses when steady.
+# and DNS is re-applied whenever wlan0 IP changes or link recovers. One net-check process on the healthy Rust path.
 net_guard_tick() {
     [ -f "$W/booted" ] || return 0
     [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && return 0
-    _ng_d=$(type wifi_dev >/dev/null 2>&1 && wifi_dev || echo wlan0)
+    _ng_d=wlan0
+    if type wifi_dev >/dev/null 2>&1; then
+        _ng_d=$(wifi_dev) || _ng_d=wlan0
+    fi
     [ -d "/sys/class/net/$_ng_d" ] || return 0
-    # v6.2 zero-fork Rust fast-path when bin/veradroidd is installed
+    # v6.2 Rust fast-path when bin/veradroidd is installed
     if [ -x "${VD:-/mnt/base-us/veradroid-mini}/bin/veradroidd" ] && [ -e "$X/hostnet" ]; then
         if "${VD:-/mnt/base-us/veradroid-mini}/bin/veradroidd" net-check "$X/hostnet" "$_ng_d" >/dev/null 2>&1; then
             return 0
         fi
     fi
-    _ng_st=$(cat "/sys/class/net/$_ng_d/operstate" 2>/dev/null || echo down)
+    _ng_st=
+    IFS= read -r _ng_st 2>/dev/null < "/sys/class/net/$_ng_d/operstate" || :
     [ "$_ng_st" = up ] || { NET_GUARD_SIG=down; return 0; }
-    _ng_ip=$(ip -4 -o addr show dev "$_ng_d" 2>/dev/null | awk '{print $4; exit}')
+    _ng_addr=$(ip -4 -o addr show dev "$_ng_d" 2>/dev/null) || _ng_addr=
+    read -r _ng_idx _ng_name _ng_family _ng_ip _ng_rest <<EOF
+$_ng_addr
+EOF
     [ -n "$_ng_ip" ] || { NET_GUARD_SIG=noip; return 0; }
     _ng_hn_ok=1
     if [ -e "$X/hostnet" ]; then
-        grep -qE '^(addr|ip)=' "$X/hostnet" 2>/dev/null && grep -q '^dns=' "$X/hostnet" 2>/dev/null || _ng_hn_ok=0
+        # Same anchored keys as ^(addr|ip)= and ^dns=, including an unterminated last line.
+        _ng_a=0 _ng_dns=0
+        while IFS= read -r _ng_line || [ -n "$_ng_line" ]; do
+            case "$_ng_line" in addr=*|ip=*) _ng_a=1 ;; dns=*) _ng_dns=1 ;; esac
+            [ "$_ng_a$_ng_dns" = 11 ] && break
+        done 2>/dev/null < "$X/hostnet" || :
+        [ "$_ng_a$_ng_dns" = 11 ] || _ng_hn_ok=0
     elif [ ! -c /dev/net/tun ]; then
         _ng_hn_ok=0
     fi
@@ -598,14 +622,19 @@ watchdog() {
             type mem_keep_tick >/dev/null 2>&1 && { mem_keep_tick; bg_stop_tick; wifi_idle_tick; }
             # system_server 重启（Watchdog 杀掉后软重启）以后 ActivityManager 会把 lmkd 的门槛写回原厂的大屏手机档，
             # 512 MB 机型上前台的微信读书又会被反复杀掉（用户诊断 092A03）。pid 变了就重新设一次。
-            ss=$(pidof system_server 2>/dev/null | cut -d' ' -f1)
+            ss=$(pidof system_server 2>/dev/null) || ss=
+            ss=${ss%% *}
             if [ -n "$ss" ]; then
-                case "$(sed 's/.*) //' /proc/$ss/stat 2>/dev/null)" in
+                _wd_stat=
+                IFS= read -r _wd_stat 2>/dev/null < "/proc/$ss/stat" || :
+                case "${_wd_stat##*) }" in
                     T*) t "watchdog: system_server ($ss) stuck in T state while unfrozen, sending SIGCONT"; kill -CONT $(ns_pids 2>/dev/null) 2>/dev/null ;;
                 esac
             fi
-            if [ -n "$ss" ] && [ "$ss" != "$(cat $W/ss.pid 2>/dev/null)" ]; then
-                [ -f $W/ss.pid ] && [ -f $W/booted ] && { t "system_server restarted ($(cat $W/ss.pid) -> $ss): re-tuning lmkd"; ( sleep 20; lmk_tune; i=0; while [ $i -lt 30 ] && [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" != 1 ]; do sleep 5; i=$((i+1)); done; trust_unlock; lmk_restart_steps "$ss" ) </dev/null >>$LOG 2>&1 & }
+            _wd_ss=
+            IFS= read -r _wd_ss 2>/dev/null < "$W/ss.pid" || :
+            if [ -n "$ss" ] && [ "$ss" != "$_wd_ss" ]; then
+                [ -f $W/ss.pid ] && [ -f $W/booted ] && { t "system_server restarted ($_wd_ss -> $ss): re-tuning lmkd"; ( sleep 20; lmk_tune; i=0; while [ $i -lt 30 ] && [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" != 1 ]; do sleep 5; i=$((i+1)); done; trust_unlock; lmk_restart_steps "$ss" ) </dev/null >>$LOG 2>&1 & }
                 { [ -f $W/booted ] || [ ! -f $W/ss.pid ]; } && echo "$ss" > $W/ss.pid   # a restart seen before booted is retried on the next tick (GitHub #42)
             fi
             # 兜底：只有 lmkd、没有内核 LMK 的 512 MB 机型（PW4 等 4.1 内核；有内核 LMK 的机型上面每轮的 lmk_kernel_tune 已经在纠正）

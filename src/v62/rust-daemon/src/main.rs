@@ -102,26 +102,27 @@ impl SupBudget {
     }
 }
 
-fn is_veradroid_holder(cmdline: &str, cwd: &str, exe: &str) -> bool {
+fn is_veradroid_holder(cmdline: &str, exe: &str) -> bool {
     let markers = [
-        "/veradroid",
-        "veradroid-epd",
-        "veradroid-input",
-        "vda_epdc_bridge",
-        "/dev/vda_shm",
+        "veradroid-mini", "veradroid/boot/", "veradroid/bin/", "veradroid-epd",
+        "veradroid-input", "veradroidd", "vda_epdc_bridge", "vdloop", "vdsqueeze",
+        "vdmemd", "vdlmk", "vdshutwatch", "vdkaf", "slirp4netns", "vd-charge-opt",
+        "tester-watch", "auto-update.sh",
     ];
     let protected = ["volumd", "powerd", "lipc-daemon", "wifid", "sshd", "dropbear"];
-    for p in &protected {
-        if cmdline.contains(p) || exe.contains(p) {
-            return false;
-        }
-    }
-    for m in &markers {
-        if cmdline.contains(m) || cwd.contains(m) || exe.contains(m) {
-            return true;
-        }
-    }
-    false
+    !protected.iter().any(|p| cmdline.contains(p) || exe.contains(p))
+        && markers.iter().any(|m| cmdline.contains(m))
+}
+
+fn on_usb(path: &str) -> bool {
+    Path::new(path).starts_with("/mnt/base-us") || Path::new(path).starts_with("/mnt/us")
+}
+
+fn holds_usb_fd(base: &Path) -> bool {
+    let Ok(fds) = fs::read_dir(base.join("fd")) else { return false };
+    fds.flatten().any(|fd| {
+        fs::read_link(fd.path()).is_ok_and(|path| on_usb(&path.to_string_lossy()))
+    })
 }
 
 fn parse_meminfo_kb(text: &str, key: &str) -> u64 {
@@ -262,51 +263,88 @@ fn cmd_mem_status() -> i32 {
     0
 }
 
+// Field 22 follows the parenthesized comm, which may contain spaces or ')'.
+fn start_time(base: &Path) -> Option<u64> {
+    let stat = fs::read_to_string(base.join("stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
 fn cmd_usb_release(proc_root: &str, dry_run: bool) -> i32 {
-    let my_pid = process::id();
-    let mut targets: Vec<(u32, String)> = Vec::new();
+    if !dry_run && proc_root != "/proc" {
+        return 1;
+    }
+    // Never signal the stop script or its parents, even from a command substitution.
+    let mut ancestors = Vec::new();
+    let mut parent = process::id();
+    while parent > 1 && !ancestors.contains(&parent) {
+        ancestors.push(parent);
+        if dry_run { break; }
+        let status = fs::read_to_string(format!("/proc/{parent}/status")).unwrap_or_default();
+        parent = match status.lines().find_map(|l| l.strip_prefix("PPid:")?.trim().parse().ok()) {
+            Some(pid) => pid,
+            None => return 1,
+        };
+    }
+    let mut targets: Vec<(u32, String, Option<u64>)> = Vec::new();
     if let Ok(entries) = fs::read_dir(proc_root) {
         for e in entries.flatten() {
             let name = e.file_name();
             let s = name.to_string_lossy();
             let pid: u32 = match s.parse() {
-                Ok(p) if p > 1 && p != my_pid => p,
+                Ok(p) if p > 1 && p <= i32::MAX as u32 && !ancestors.contains(&p) => p,
                 _ => continue,
             };
             let base = e.path();
             let cmdline = fs::read_to_string(base.join("cmdline"))
                 .unwrap_or_default()
                 .replace('\0', " ");
+            if cmdline.is_empty() { continue; }
+            if !is_veradroid_holder(&cmdline, "") { continue; }
+            let started = start_time(&base);
             let cwd = fs::read_link(base.join("cwd"))
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let exe = fs::read_link(base.join("exe"))
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if is_veradroid_holder(&cmdline, &cwd, &exe) {
-                targets.push((pid, exe));
+            if is_veradroid_holder(&cmdline, &exe)
+                && (on_usb(&cwd) || on_usb(&exe) || holds_usb_fd(&base)) {
+                if !dry_run && started.is_none() { return 1; }
+                targets.push((pid, exe, started));
             }
         }
+    } else {
+        return 1;
     }
 
     let mut signaled = std::collections::HashSet::new();
-    for (pid, exe) in &targets {
+    for (pid, exe, started) in &targets {
         if dry_run {
             println!("holder_pid={} dry_run=1 exe={}", pid, exe);
-        } else if send_signal(*pid, SIGTERM) {
+        } else if start_time(&Path::new(proc_root).join(pid.to_string())) == *started
+            && send_signal(*pid, SIGTERM)
+        {
             signaled.insert(*pid);
             println!("holder_pid={} action=sigterm exe={}", pid, exe);
         }
     }
     if !dry_run && !targets.is_empty() {
         thread::sleep(Duration::from_millis(200));
-        for (pid, _) in &targets {
-            if Path::new(proc_root).join(pid.to_string()).exists() && send_signal(*pid, SIGKILL) {
+        for (pid, _, started) in &targets {
+            if start_time(&Path::new(proc_root).join(pid.to_string())) == *started
+                && send_signal(*pid, SIGKILL)
+            {
                 signaled.insert(*pid);
             }
         }
+        thread::sleep(Duration::from_millis(200));
     }
     println!("usb_holders={} killed={}", targets.len(), signaled.len());
+    if !dry_run && targets.iter().any(|(pid, _, _)| {
+        Path::new(proc_root).join(pid.to_string()).try_exists().unwrap_or(true)
+    }) {
+        return 1;
+    }
     0
 }
 
@@ -380,7 +418,7 @@ fn main() {
             args.get(3).map(|s| s.as_str()).unwrap_or("wlan0"),
         ),
         "usb-release" => cmd_usb_release(
-            args.get(2).map(|s| s.as_str()).unwrap_or("/proc"),
+            args.get(2).filter(|s| *s != "--dry-run").map(|s| s.as_str()).unwrap_or("/proc"),
             args.iter().any(|a| a == "--dry-run"),
         ),
         "charging" => cmd_charging(),
@@ -420,9 +458,19 @@ mod tests {
 
     #[test]
     fn test_classifier_safety() {
-        assert!(is_veradroid_holder("/mnt/us/veradroid/bin/vda_epdc_bridge", "/", ""));
-        assert!(!is_veradroid_holder("/usr/sbin/volumd", "/mnt/base-us", "/usr/sbin/volumd"));
-        assert!(!is_veradroid_holder("/usr/sbin/sshd -p 2222", "/", "/usr/sbin/sshd"));
+        assert!(is_veradroid_holder("/mnt/us/veradroid/bin/vda_epdc_bridge", ""));
+        assert!(!is_veradroid_holder("/usr/sbin/volumd", "/usr/sbin/volumd"));
+        assert!(!is_veradroid_holder("/usr/sbin/sshd -p 2222", "/usr/sbin/sshd"));
+    }
+
+    #[test]
+    fn test_usb_mount_boundaries() {
+        assert!(on_usb("/mnt/us"));
+        assert!(on_usb("/mnt/base-us/veradroid-mini/bin"));
+        assert!(!on_usb("/mnt/user"));
+        assert!(!on_usb("/mnt/base-us-old"));
+        assert!(is_veradroid_holder("vdmemd", "/bin/vdmemd"));
+        assert!(!is_veradroid_holder("veradroid-mini", "/usr/sbin/volumd"));
     }
 
     #[test]

@@ -96,6 +96,8 @@ struct VdaBridgeCtx {
     const uint16_t         *canvas_rgb565[2];
     uint8_t                *shadow_y8;
     uint32_t                row_hash[VDA_PANEL_HEIGHT][4];
+    uint16_t                hash_x0[VDA_PANEL_HEIGHT], hash_x1[VDA_PANEL_HEIGHT];
+    uint8_t                 hash_image[VDA_PANEL_HEIGHT];
     uint32_t                staged_hash[VDA_PANEL_HEIGHT][4];
     uint8_t                *fb0_wc;           /* Write-Combining /dev/fb0 (WRITE-ONLY!) */
     int                     fb0_fd;
@@ -329,7 +331,9 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
     uint8_t  row_tmp[VDA_PANEL_WIDTH];
 
     vda_bbox_reset(out_dirty);
-    if (!src || !in_box->valid) return;
+    if (!src || !in_box->valid || in_box->x0 >= in_box->x1 ||
+        in_box->x1 > VDA_PANEL_WIDTH || in_box->y1 > VDA_PANEL_HEIGHT) return;
+    const uint32_t x = in_box->x0, width = in_box->x1 - x;
 
     for (y = in_box->y0; y < in_box->y1; ++y) {
         uint32_t *new_hash = ctx->staged_hash[y];
@@ -337,7 +341,10 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
 
         vda_neon_rgb565_to_y8_hash_row(src_row, row_tmp, VDA_PANEL_WIDTH, new_hash);
 
-        if (new_hash[0] == ctx->row_hash[y][0] &&
+        /* A matching source hash only covers columns actually submitted. */
+        if (ctx->hash_x0[y] <= x && ctx->hash_x1[y] >= in_box->x1 &&
+            ctx->hash_image[y] == (bn != NULL) &&
+            new_hash[0] == ctx->row_hash[y][0] &&
             new_hash[1] == ctx->row_hash[y][1] &&
             new_hash[2] == ctx->row_hash[y][2] &&
             new_hash[3] == ctx->row_hash[y][3]) {
@@ -350,11 +357,12 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
             vda_apply_gamma_lut_row(row_tmp, vda_gamma_lut_day, VDA_PANEL_WIDTH);
         }
 
-        memcpy(ctx->shadow_y8 + (y * VDA_PANEL_WIDTH), row_tmp, VDA_PANEL_WIDTH);
+        ctx->hash_x1[y] = 0; /* invalidate until submission succeeds */
+        memcpy(ctx->shadow_y8 + (y * VDA_PANEL_WIDTH) + x, row_tmp + x, width);
 
         /* Write to WC /dev/fb0 respecting real finfo.line_length stride (NEVER read fb0_wc!) */
         if (ctx->fb0_wc) {
-            memcpy(ctx->fb0_wc + (y * ctx->fb_stride), row_tmp, VDA_PANEL_WIDTH);
+            memcpy(ctx->fb0_wc + (y * ctx->fb_stride) + x, row_tmp + x, width);
         }
 
         if (y < min_y) min_y = (uint16_t)y;
@@ -475,6 +483,12 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
                 }
             }
 
+            for (uint32_t y = actual_dirty.y0; y < actual_dirty.y1; ++y) {
+                if (ctx->hash_x1[y]) continue; /* skipped row retains its coverage */
+                ctx->hash_x0[y] = actual_dirty.x0;
+                ctx->hash_x1[y] = actual_dirty.x1;
+                ctx->hash_image[y] = !!(ctx->pending_flags & VDA_EV_FLAG_HAS_IMAGE);
+            }
             memcpy(&ctx->row_hash[actual_dirty.y0], &ctx->staged_hash[actual_dirty.y0],
                    (actual_dirty.y1 - actual_dirty.y0) * sizeof(ctx->row_hash[0]));
             atomic_fetch_add_explicit(&ctx->ring->telemetry.frames_pushed, 1u, memory_order_relaxed);
