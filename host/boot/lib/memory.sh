@@ -147,9 +147,24 @@ heap_fix() {
     model_prop_fix "$f"
 }
 
+# /proc/PID/stat field 19. BusyBox renice without -n sets an absolute nice.
+mini_renice() {
+    [ "${CPU_CORES:-1}" = 1 ] && [ "${CFS_TUNE:-1}" = 1 ] || return 0
+    IFS= read -r _mn_stat 2>/dev/null < "/proc/$1/stat" || return 0
+    _mn_pid=$1; _mn_target=$2
+    # Strip pid and comm (which can contain spaces and parentheses).
+    set -- ${_mn_stat##*) }
+    [ "$#" -ge 17 ] && [ "${17}" != "$_mn_target" ] || return 0
+    renice "$_mn_target" -p "$_mn_pid" >/dev/null 2>&1 || :
+}
+
 single_app_protect() {
     type single_app_active >/dev/null 2>&1 && single_app_active || return 0
-    _sap_pids=$(pidof "$SINGLE_APP" "${SINGLE_APP}:seg" 2>/dev/null)
+    set -- "$SINGLE_APP" "${SINGLE_APP}:seg"
+    if [ "$SINGLE_APP" = com.tencent.weread.eink ]; then
+        set -- "$@" com.veradroid.ime surfaceflinger veradroid-input veradroid-epd
+    fi
+    _sap_pids=$(pidof "$@" 2>/dev/null) || :
     [ -n "$_sap_pids" ] || return 0
     _sap_cg=${MEMKEEP_CG:-/sys/fs/cgroup/memory/vdkeep}
     _sap_r=${_sap_cg%/*}
@@ -161,12 +176,36 @@ single_app_protect() {
     fi
     for _sap_id in $_sap_pids; do
         case "$_sap_id" in ''|*[!0-9]*) continue ;; esac
-        [ -d "$_sap_cg" ] && { grep -qx "$_sap_id" "$_sap_cg/cgroup.procs" 2>/dev/null || echo "$_sap_id" > "$_sap_cg/cgroup.procs" 2>/dev/null || true; }
+        _sap_adj=-500
+        if [ "$SINGLE_APP" = com.tencent.weread.eink ]; then
+            # Native helpers can have path arguments after argv[0].
+            IFS= read -r _sap_comm 2>/dev/null < "/proc/$_sap_id/comm" || continue
+            case "$_sap_comm" in
+                veradroid-input) mini_renice "$_sap_id" -10; continue ;;
+                veradroid-epd) mini_renice "$_sap_id" -4; continue ;;
+                surfaceflinger) mini_renice "$_sap_id" -6; continue ;;
+            esac
+            # Android process names exceed TASK_COMM_LEN. argv[0] is the full package.
+            _sap_cmd=
+            IFS= read -r _sap_cmd 2>/dev/null < "/proc/$_sap_id/cmdline" || :
+            case "$_sap_cmd" in
+                "$SINGLE_APP") mini_renice "$_sap_id" -8 ;;
+                "${SINGLE_APP}:seg") ;;
+                com.veradroid.ime) _sap_adj=-300 ;;
+                *) continue ;;
+            esac
+        fi
+        if [ "$_sap_adj" = -500 ] && [ -d "$_sap_cg" ]; then
+            _sap_found=0
+            while read -r _sap_member; do
+                [ "$_sap_member" = "$_sap_id" ] && { _sap_found=1; break; }
+            done 2>/dev/null < "$_sap_cg/cgroup.procs" || :
+            [ "$_sap_found" = 1 ] || echo "$_sap_id" 2>/dev/null > "$_sap_cg/cgroup.procs" || :
+        fi
         if [ -w "/proc/$_sap_id/oom_score_adj" ]; then
             _sap_cur=; read -r _sap_cur < "/proc/$_sap_id/oom_score_adj" 2>/dev/null || true
-            [ "$_sap_cur" = "-500" ] || echo -500 > "/proc/$_sap_id/oom_score_adj" 2>/dev/null || true
+            [ "$_sap_cur" -le "$_sap_adj" ] 2>/dev/null || echo "$_sap_adj" 2>/dev/null > "/proc/$_sap_id/oom_score_adj" || :
         fi
-        # v4.4: do NOT run BusyBox relative 'renice -n -5' (drove UI thread to -20 and starved worker pools)
     done
     return 0
 }
@@ -261,10 +300,17 @@ ksm_restore() {
     return 0
 }
 vm_tune_on() {
-    for _vt_kv in "page-cluster:0" "vfs_cache_pressure:${VM_VFS_CACHE_PRESSURE:-60}" "dirty_background_ratio:${VM_DIRTY_BG_RATIO:-5}" "dirty_ratio:${VM_DIRTY_RATIO:-15}"; do
+    # Start background writeback earlier and bound bursts on slow eMMC.
+    for _vt_kv in "page-cluster:0" "vfs_cache_pressure:${VM_VFS_CACHE_PRESSURE:-60}" "dirty_background_ratio:${VM_DIRTY_BG_RATIO:-3}" "dirty_ratio:${VM_DIRTY_RATIO:-10}"; do
         _vt_k=${_vt_kv%%:*}; _vt_v=${_vt_kv#*:}; _vt_f=/proc/sys/vm/$_vt_k
         [ -w "$_vt_f" ] || continue
-        [ -f "$W/vm.$_vt_k.orig" ] || cat "$_vt_f" > "$W/vm.$_vt_k.orig" 2>/dev/null || true
+        # Writing a ratio would silently clear the corresponding byte limit.
+        case "$_vt_k" in dirty_ratio|dirty_background_ratio)
+            if read -r _vt_bytes 2>/dev/null < "/proc/sys/vm/${_vt_k%_ratio}_bytes"; then
+                [ "$_vt_bytes" = 0 ] || continue
+            fi ;;
+        esac
+        [ -s "$W/vm.$_vt_k.orig" ] || { read -r _vt_old < "$_vt_f" && echo "$_vt_old" > "$W/vm.$_vt_k.orig"; } || continue
         echo "$_vt_v" > "$_vt_f" 2>/dev/null || true
     done
 }
@@ -450,9 +496,9 @@ cpu_gov_tune_restore() {
 # 存储预读：Kindle 把 eMMC 和 loop 设备的 read_ahead_kb 设成 4（每次缺页只读一页）。Android 的应用是几十到一百多 MB 的
 # 预编译文件，靠缺页读进来，4 KB 预读时冷启动很慢。PW6 实测（清掉缓存后）：微信读书冷启动 3.6–4.1 s -> 2.5–2.8 s，
 # 到界面可见 8.5–9.2 s -> 5.9–6.3 s；Android 开机 15.8 s -> 12.9 s。128 和 256/512/1024 没有差别，取最小的。
-# 只调大、不调小；原值记在内存盘里，stop 时恢复。
+# KPW4 双层缓存限制预读，允许下调；原值记在内存盘里，stop 时恢复。
 readahead_on() {
-    [ "${READAHEAD_KB:-256}" -gt 0 ] 2>/dev/null || return 0
+    [ "${READAHEAD_KB:-64}" -gt 0 ] 2>/dev/null || return 0
     : > $W/readahead.saved
     : > $W/iosched.saved
     # 4.1 内核（PW4 / 入门款 2019 / Oasis 2 / 3）的 eMMC 走 falcon_blk，叫 mmcblk1 / mmcblk2，不是 mmcblk0
@@ -461,22 +507,10 @@ readahead_on() {
         case "$b" in */loop*) [ -s "$b/loop/backing_file" ] || continue ;; esac
         f=$b/queue/read_ahead_kb
         if [ -w "$f" ]; then
-            ra=${READAHEAD_KB:-256}
-            case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-256} ;; esac
-            old=$(cat "$f" 2>/dev/null)
-            if [ -n "$old" ]; then
-                case "$b" in
-                    */loop*)
-                        if [ "$old" != "$ra" ]; then
-                            echo "$b $old" >> $W/readahead.saved
-                            echo "$ra" > "$f" 2>/dev/null || true
-                        fi ;;
-                    *)
-                        if [ "$old" -lt "$ra" ] 2>/dev/null; then
-                            echo "$b $old" >> $W/readahead.saved
-                            echo "$ra" > "$f" 2>/dev/null || true
-                        fi ;;
-                esac
+            ra=${READAHEAD_KB:-64}
+            case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-32} ;; esac
+            if read -r old < "$f" && [ -n "$old" ] && [ "$old" != "$ra" ]; then
+                echo "$b $old" >> "$W/readahead.saved" && echo "$ra" > "$f" 2>/dev/null || :
             fi
         fi
         sf=$b/queue/scheduler

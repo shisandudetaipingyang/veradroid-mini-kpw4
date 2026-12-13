@@ -40,6 +40,37 @@
 #define VD_MFD_CLOEXEC 1U
 #define VD_O_LARGEFILE 0400000
 
+#if defined(__arm__)
+/* ARM EABI numbers for the standalone build without <sys/syscall.h>. */
+#ifndef __NR_madvise
+#define __NR_madvise 220
+#endif
+#ifndef __NR_prctl
+#define __NR_prctl 172
+#endif
+#define VD_MADV_FREE 8
+#define VD_MADV_DONTNEED 4
+#define VD_PR_SET_VMA 0x53564d41
+
+int madvise(void *addr, size_t length, int advice)
+{
+    /* 4.1 lacks lazy free. The caller already permits discarding these pages. */
+    if (advice == VD_MADV_FREE) advice = VD_MADV_DONTNEED;
+    return (int)syscall(__NR_madvise, addr, length, advice);
+}
+
+/* ARM32 passes the four optional words in r1-r3 and on the stack. Forward
+ * those slots unchanged, without walking a potentially short va_list. */
+int vd_prctl(int option, unsigned long a2, unsigned long a3,
+             unsigned long a4, unsigned long a5) __asm__("prctl");
+int vd_prctl(int option, unsigned long a2, unsigned long a3,
+             unsigned long a4, unsigned long a5)
+{
+    if (option == VD_PR_SET_VMA) return 0;
+    return (int)syscall(__NR_prctl, option, a2, a3, a4, a5);
+}
+#endif
+
 #define ASHMEM_TYPE 0x77
 #define MAXFD 8192
 #define VD_PROT_ALL 7          /* PROT_READ | PROT_WRITE | PROT_EXEC */

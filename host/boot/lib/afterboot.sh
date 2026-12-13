@@ -247,10 +247,19 @@ single_app_cache_prune() {
         fi
     done
     [ "$_scp_n" -gt 0 ] && t "[single-app] pruned $_scp_n stale log/tmp files for $SINGLE_APP"
-    if [ -f "$_scp_base/databases/bugly_db_" ]; then
-        _scp_bkb=$(du -sk "$_scp_base/databases/bugly_db_" 2>/dev/null | awk '{print $1}')
+    # Include suffixed databases and WALs. Direct Java launch may have won the race.
+    _scp_db=$_scp_base/databases
+    if [ "$SINGLE_APP" = com.tencent.weread.eink ] && [ -d "$_scp_db" ] && [ ! -L "$_scp_db" ]; then
+        set --
+        for _scp_file in "$_scp_db"/bugly_db_*; do
+            [ -f "$_scp_file" ] && [ ! -L "$_scp_file" ] && set -- "$@" "$_scp_file"
+        done
+        [ "$#" -gt 0 ] || return 0
+        _scp_bkb=$(du -k "$@" 2>/dev/null | awk '{n+=$1} END{print n+0}')
         if [ "${_scp_bkb:-0}" -gt 512 ] 2>/dev/null; then
-            rm -f "$_scp_base/databases/bugly_db_"* 2>/dev/null || true
+            pidof "$SINGLE_APP" "${SINGLE_APP}:seg" >/dev/null 2>&1 && return 0
+            [ "$?" = 1 ] || return 0
+            rm -f "$@" 2>/dev/null || return 0
             t "[single-app] pruned bloated bugly_db_* (${_scp_bkb}kB) for $SINGLE_APP"
         fi
     fi
@@ -457,6 +466,8 @@ single_app_boot() {
                 fi
             done ;;
     esac
+    # Apply nice and OOM protection before the slower post-launch adb round trip.
+    type single_app_protect >/dev/null 2>&1 && single_app_protect 2>/dev/null || :
     # Direct-Boot Layer 3 safety net: defer boot-fail-count reset to a 60s stability check
     if [ "$_sa_up" = 1 ] && [ -f "$VD/state/boot-fail-count" ]; then
         t "[direct-boot] $SINGLE_APP running, scheduling 60s stability check before resetting boot-fail-count"
@@ -481,7 +492,6 @@ single_app_boot() {
         appprof_fg "$SINGLE_APP" || true
         t "[single-app] applied display profile for $SINGLE_APP"
     fi
-    type single_app_protect >/dev/null 2>&1 && single_app_protect
     t "[single-app] launched $SINGLE_APP, reclaimed bg processes (audio=${SINGLE_APP_AUDIO:-1})"
     return 0
 }

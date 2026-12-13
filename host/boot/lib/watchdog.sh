@@ -389,7 +389,8 @@ host_oom_protect() {
         IFS= read -r ho_adj 2>/dev/null < "/proc/$ho_p/oom_score_adj" || :
         [ "$ho_adj" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" > /proc/$ho_p/oom_score_adj 2>/dev/null
     done
-    type single_app_protect >/dev/null 2>&1 && single_app_protect 2>/dev/null || true
+    # The active watchdog loop runs single_app_guard after bgnice_tick.
+    [ "${1:-}" = host-only ] || { type single_app_protect >/dev/null 2>&1 && single_app_protect 2>/dev/null || true; }
     return 0
 }
 # system_server 重启以后 ActivityManager 到 systemReady 才把它挑的原厂大屏档写给 lmkd（PW4 实测重启后 +72 s，另一台 4 分钟内），
@@ -424,7 +425,7 @@ single_app_guard() {
     [ -f "$W/booted" ] && [ -f "$W/single_app.started" ] || return 0
     [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] || [ -f "$W/restarting" ] || [ -d "$W/exiting" ] && return 0
     if pidof "$SINGLE_APP" >/dev/null 2>&1; then
-        type single_app_protect >/dev/null 2>&1 && single_app_protect
+        type single_app_protect >/dev/null 2>&1 && single_app_protect 2>/dev/null || :
         return 0
     fi
     _sag_top=$(adb_sh_t 5 'dumpsys window windows 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp"' 2>/dev/null)
@@ -597,7 +598,12 @@ watchdog() {
         wd_settings_sync
         lmk_kernel_tune 2>/dev/null || true
         if [ $((wd_tick % 3)) -eq 1 ] || [ $sleep_for -ge 60 ]; then
-            host_oom_protect
+            if [ -f "$W/single_app.started" ] && [ -f "$W/booted" ] && [ "$sleep_for" = 20 ] &&
+               [ ! -f "$W/idlefz" ] && [ ! -f "$W/restarting" ]; then
+                host_oom_protect host-only
+            else
+                host_oom_protect
+            fi
             var_guard; pm_pending_guard
             log_cap $W/epd.log 262144; log_cap $W/input.log 131072; log_cap $W/input.err 65536
         fi
