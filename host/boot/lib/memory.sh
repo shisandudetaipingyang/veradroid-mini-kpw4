@@ -67,8 +67,8 @@ heap_fix() {
         _heap_prop dalvik.vm.heapstartsize "$_hs_start"
         _heap_prop dalvik.vm.heapgrowthlimit $hg
         _heap_prop dalvik.vm.heapsize $hs
-        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
-        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
+        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-4m}
+        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-12m}
         _heap_prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
         _heap_prop dalvik.vm.dex2oat-threads 1
         _heap_prop dalvik.vm.image-dex2oat-threads 1
@@ -126,7 +126,7 @@ reading_hwui_apply() {
         fi
         _heap_prop ro.hwui.shape_cache_size 2
         _heap_prop ro.hwui.text_small_cache_width 1024
-        _heap_prop ro.hwui.text_small_cache_height 512
+        _heap_prop ro.hwui.text_small_cache_height 1024
         _heap_prop ro.hwui.text_large_cache_width 2048
         _heap_prop ro.hwui.text_large_cache_height 1024
     else
@@ -224,7 +224,8 @@ single_app_protect() {
             IFS= read -r _sap_cmd 2>/dev/null < "/proc/$_sap_id/cmdline" || :
             case "$_sap_cmd" in
                 "$SINGLE_APP") mini_renice "$_sap_id" -8 ;;
-                "${SINGLE_APP}:seg") ;;
+                # Keep SegmentService in vdkeep at -500, below the UI in CPU priority.
+                "${SINGLE_APP}:seg") mini_renice "$_sap_id" -2 ;;
                 com.veradroid.ime) _sap_adj=-300 ;;
                 com.veradroid.mini) _sap_adj=-200; mini_renice "$_sap_id" -3 ;;
                 *) continue ;;
@@ -618,7 +619,7 @@ cpu_gov_tune_restore() {
 # 到界面可见 8.5–9.2 s -> 5.9–6.3 s；Android 开机 15.8 s -> 12.9 s。128 和 256/512/1024 没有差别，取最小的。
 # KPW4 双层缓存限制预读，允许下调；原值记在内存盘里，stop 时恢复。
 readahead_on() {
-    [ "${READAHEAD_KB:-64}" -gt 0 ] 2>/dev/null || return 0
+    [ "${READAHEAD_KB:-128}" -gt 0 ] 2>/dev/null || return 0
     : > $W/readahead.saved
     : > $W/iosched.saved
     # 4.1 内核（PW4 / 入门款 2019 / Oasis 2 / 3）的 eMMC 走 falcon_blk，叫 mmcblk1 / mmcblk2，不是 mmcblk0
@@ -627,8 +628,8 @@ readahead_on() {
         case "$b" in */loop*) [ -s "$b/loop/backing_file" ] || continue ;; esac
         f=$b/queue/read_ahead_kb
         if [ -w "$f" ]; then
-            ra=${READAHEAD_KB:-64}
-            case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-32} ;; esac
+            ra=${READAHEAD_KB:-128}
+            case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-128} ;; esac
             if read -r old < "$f" && [ -n "$old" ] && [ "$old" != "$ra" ]; then
                 echo "$b $old" >> "$W/readahead.saved" && echo "$ra" > "$f" 2>/dev/null || :
             fi

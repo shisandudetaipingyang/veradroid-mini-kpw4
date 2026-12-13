@@ -25,8 +25,10 @@ fi
 if grep -qx 'KFB_SMOOTH=2' "$boot/mini-config.conf" &&
    grep -qx 'KFB_DARKEN=1' "$boot/mini-config.conf" &&
    grep -qx 'APP_COMPILE=off' "$boot/mini-config.conf" &&
-   grep -qx 'BOOST_MS=650' "$boot/mini-config.conf"; then
-    ok "Mini packer defaults and 650 ms boost"
+   grep -qx 'READAHEAD_KB=128' "$boot/mini-config.conf" &&
+   grep -qx 'LOOP_READAHEAD_KB=128' "$boot/mini-config.conf" &&
+   grep -qx 'BOOST_MS=1000' "$boot/mini-config.conf"; then
+    ok "Mini packer defaults, 128 KiB read-ahead and 1000 ms boost"
 else
     fail "Mini packer defaults or boost"
 fi
@@ -42,7 +44,7 @@ if ( . "$boot/mini-config.conf" &&
    awk '$1=="com.tencent.weread.eink" {eink=$2; e++}
         $1=="com.tencent.weread" {standard=$2; s++}
         END {exit !(e==1 && s==1 && eink==standard && eink ~ /(^|;)KFB_FLASH=6(;|$)/ &&
-                    eink ~ /(^|;)KFB_LIGHTF=1(;|$)/ && eink ~ /(^|;)OEC_FLING=1(;|$)/)}' "$boot/appprofiles.conf"; then
+                    eink ~ /(^|;)KFB_LIGHTF=0(;|$)/ && eink ~ /(^|;)OEC_FLING=1(;|$)/)}' "$boot/appprofiles.conf"; then
     ok "Mini reading gestures and matching WeRead profiles"
 else
     fail "Mini reading defaults or WeRead profiles"

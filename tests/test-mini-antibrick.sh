@@ -392,8 +392,8 @@ grep -q '_sq_mt' "$_V44_HS/lib/memory.sh" && ok "v4.4: vdsqueeze 512MB gate" || 
 grep -q 'pruned bloated bugly_db_' "$_V44_HS/lib/afterboot.sh" && ok "v4.4: bugly_db prune in afterboot" || notok "v4.4: bugly_db prune in afterboot"
 grep -q '\$VD/bin/dropbearkey' "$_V44_HS/lib/lifeline.sh" && ok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey" || notok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey"
 if [ -f "$_V44_HS/mini-config.conf" ]; then
-    grep -q '^READAHEAD_KB=64$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=64" || notok "v4.4: READAHEAD_KB=64"
-    grep -q '^LOOP_READAHEAD_KB=32$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=32" || notok "v4.4: LOOP_READAHEAD_KB=32"
+    grep -q '^READAHEAD_KB=128$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=128" || notok "v4.4: READAHEAD_KB=128"
+    grep -q '^LOOP_READAHEAD_KB=128$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=128" || notok "v4.4: LOOP_READAHEAD_KB=128"
     grep -q '^G_EDGE_SENS=0$' "$_V44_HS/mini-config.conf" && ok "v4.5: narrow edge strip G_EDGE_SENS=0" || notok "v4.5: narrow edge strip G_EDGE_SENS=0"
 fi
 if [ -f "$V4_STAGE/libvdshim.so" ]; then
@@ -433,7 +433,7 @@ if (
     cpu=$W/cpu
     gov=$cpu/cpufreq/ondemand
     mkdir -p "$R/system" "$gov" "$cpu/cpu0/cpufreq" "$W/net" "$W/vm" || exit 1
-    sed -e "s|/proc/meminfo|$W/meminfo|g" -e "s|/sys/devices/system/cpu|$cpu|g" \
+    sed -e "s|/sys/block/|$W/block/|g" -e "s|/proc/meminfo|$W/meminfo|g" -e "s|/sys/devices/system/cpu|$cpu|g" \
         -e "s|/proc/sys/vm|$W/vm|g" -e "s|/proc/sys/net/ipv4|$W/net|g" "$_lib/memory.sh" > "$W/memory.sh" || exit 1
     . "$W/memory.sh"
     t() { :; }
@@ -445,13 +445,32 @@ if (
     grep -qx 'ro.hwui.texture_cache_size=16' "$prop" &&
         grep -qx 'ro.hwui.layer_cache_size=10' "$prop" || exit 1
     MODEL_SUB=pw4
+    unset HEAP_MINFREE HEAP_MAXFREE HEAP_GROWTH HEAP_SIZE HEAP_START
+    model_prop_fix() { :; }
+    heap_fix
+    for kv in heapstartsize=24m heapgrowthlimit=128m heapsize=192m heapminfree=4m heapmaxfree=12m; do
+        grep -Fxq "dalvik.vm.$kv" "$prop" || exit 1
+    done
     reading_hwui_apply
+    grep -Fxq 'ro.hwui.text_small_cache_width=1024' "$prop" &&
+        grep -Fxq 'ro.hwui.text_small_cache_height=1024' "$prop" || exit 1
     grep -qx 'debug.hwui.render_dirty_regions=true' "$prop" &&
         grep -Fxq 'ro.hwui.texture_cache_size=24' "$prop" &&
         grep -Fxq 'ro.hwui.texture_cache_flushrate=0.75' "$prop" &&
         grep -Fxq 'ro.hwui.layer_cache_size=12' "$prop" &&
         grep -qx 'ro.hwui.text_large_cache_width=2048' "$prop" &&
         grep -qx other=keep "$prop" || exit 1
+    unset READAHEAD_KB LOOP_READAHEAD_KB
+    mmc=$W/block/mmcblk1/queue
+    loop=$W/block/loop0/queue
+    mkdir -p "$mmc" "$loop" "$W/block/loop0/loop" || exit 1
+    echo data.img > "$W/block/loop0/loop/backing_file"
+    echo 64 > "$mmc/read_ahead_kb"
+    echo 32 > "$loop/read_ahead_kb"
+    readahead_on
+    grep -qx 128 "$mmc/read_ahead_kb" && grep -qx 128 "$loop/read_ahead_kb" || exit 1
+    readahead_restore
+    grep -qx 64 "$mmc/read_ahead_kb" && grep -qx 32 "$loop/read_ahead_kb" || exit 1
     unset VM_VFS_CACHE_PRESSURE
     echo 100 > "$W/vm/vfs_cache_pressure"
     vm_tune_on
@@ -505,16 +524,16 @@ if (
     mkdir -p "$VD/boot"
     cp "$_V44_HS/mini-config.conf" "$VD/boot/" || exit 1
     . "$VD/boot/mini-config.conf"
-    [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 650:24:18:180 ] || exit 1
+    [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 1000:24:18:180 ] || exit 1
     W=$SYS
-    printf '%s\n' KFB_DITHER=0 KFB_HZ=30 KFB_SCROLLDELAY=500 KFB_ADAPTIVE=0 > "$SYS/settings.conf"
+    printf '%s\n' KFB_LIGHTF=1 KFB_DITHER=0 KFB_HZ=30 KFB_SCROLLDELAY=500 KFB_ADAPTIVE=0 > "$SYS/settings.conf"
     for pkg in com.tencent.weread.eink com.tencent.weread; do
         awk -v pkg="$pkg" '$1==pkg {print $2}' "$_V44_HS/appprofiles.conf" | tr ';' '\n' > "$SYS/settings.app"
         grep -qx KFB_HOLD=16 "$SYS/settings.app" && grep -qx KFB_SETTLE=14 "$SYS/settings.app" || exit 1
         settings_load
         [ "$(kindle_ui_mode):$RETURN_MODE" = keep:off ] || exit 1
         [ "$KFB_SMOOTH:$KFB_MODE:$KFB_FLASH:$KFB_NEWWIN:$KFB_HOLD:$KFB_SETTLE" = 5:4:6:1:16:14 ] || exit 1
-        [ "$KFB_LIGHTF:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 1:0:1.35:3:1 ] || exit 1
+        [ "$KFB_LIGHTF:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 0:0:1.35:3:1 ] || exit 1
         [ "$KFB_DIM:$KFB_ANIM_MODE:$KFB_EDGE_BACK:$G_EDGE_BACK" = 0:0:0:0 ] || exit 1
         [ "$GLOB_KFB_DITHER:$GLOB_KFB_DARKEN:$KFB_HZ" = 0:1:30 ] || exit 1
         [ "$(epd_scroll_lines | grep '^SCROLL')" = "$(printf '%s\n' 'SCROLLDELAY 180' 'SCROLLSTYLE 1' 'SCROLLWFM 0')" ] || exit 1
@@ -527,6 +546,38 @@ if (
     settings_load
     [ "$KFB_HOLD:$KFB_SETTLE" = 0:0 ]
 ); then ok "PW4 DU4 coalesces frames and preserves custom mode"; else notok "PW4 DU4 timing"; fi
+
+if (
+    W=$TMPROOT/seg
+    MEMKEEP_CG=$W/vdkeep
+    mkdir -p "$MEMKEEP_CG" "$W/11" "$W/12" || exit 1
+    sed "s|/proc/|$W/|g" "$_lib/memory.sh" > "$W/memory.sh" || exit 1
+    . "$W/memory.sh"
+    . "$_lib/watchdog.sh"
+    SINGLE_APP=com.tencent.weread.eink
+    single_app_active() { return 0; }
+    pidof() {
+        case " $* " in
+            *" $SINGLE_APP:seg "*) echo '11 12' ;;
+            *) echo 11 ;;
+        esac
+    }
+    mini_renice() { echo "$2" > "$W/$1/nice"; }
+    : > "$W/booted"
+    : > "$W/single_app.started"
+    echo 11 > "$MEMKEEP_CG/cgroup.procs"
+    for id in 11 12; do
+        echo truncated > "$W/$id/comm"
+        echo 900 > "$W/$id/oom_score_adj"
+    done
+    printf '%s\0' "$SINGLE_APP" > "$W/11/cmdline"
+    printf '%s\0' "$SINGLE_APP:seg" > "$W/12/cmdline"
+    single_app_guard
+    [ "$(cat "$W/11/nice")" = -8 ] && [ "$(cat "$W/12/nice")" = -2 ] &&
+        [ "$(cat "$W/11/oom_score_adj")" = -500 ] &&
+        [ "$(cat "$W/12/oom_score_adj")" = -500 ] &&
+        grep -qx 12 "$MEMKEEP_CG/cgroup.procs"
+); then ok "Watchdog protects :seg below reader CPU priority"; else notok "SegmentService protection"; fi
 
 if (
     . "$_lib/watchdog.sh"
@@ -744,7 +795,7 @@ if (
     adb_sh() {
         case "$1" in
             *init.svc.mediacodec*) echo __BOOT__ ;;
-            *monkey*) echo launch >> "$W/order"; echo __SA_UP__ ;;
+            *"pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService"*monkey*) echo launch >> "$W/order"; echo __SA_UP__ ;;
             *) echo unexpected >> "$W/order" ;;
         esac
     }
