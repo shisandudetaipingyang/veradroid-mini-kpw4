@@ -345,7 +345,28 @@ zram_grow() {
         t "zram: resize failed, restored 128MB"
     fi
 }
+# Read active devices, including pre-existing swap and either activation order.
+swap_policy_apply() {
+    local sw=20
+    if awk 'NR>1 { if ($1 ~ /^\/dev\/zram[0-9]+$/) z=1; else disk=1 }
+            END { exit !(z && !disk) }' /proc/swaps; then
+        sw=40; lowmem_ram && sw=100
+    fi
+    echo "${VM_SWAPPINESS:-$sw}" > /proc/sys/vm/swappiness
+}
+
+# X is shared with Android as /dev/kfb. Publish before app startup.
+fastio_publish() {
+    [ -n "${X:-}" ] && [ -d "$X" ] || return 0
+    local mode=${KFB_FASTIO:-1}
+    case "$mode" in 1|2) ;; *) mode=0 ;; esac
+    ( set -C; echo "$mode" > "$X/.fastio.$$" ) &&
+        chmod 644 "$X/.fastio.$$" && mv -f "$X/.fastio.$$" "$X/fastio" ||
+        t "fastio: cannot publish mode $mode"
+}
+
 zram_on() {
+    fastio_publish
     overcommit_on
     heap_fix
     vm_tune_on
@@ -372,11 +393,7 @@ zram_on() {
             fi
         fi
         [ -f $W/zram.state ] || echo "$(cat /proc/sys/vm/swappiness) $(cat $W/vm.page-cluster.orig 2>/dev/null || cat /proc/sys/vm/page-cluster)" > $W/zram.state
-        # swappiness：957 MB 的 PW6 用 40（100 会把正在用的应用页也换出去，再用时要从 zram 解压回来）。
-        # 512 MB 机型用 100：内存紧的时候 40 让内核去扔文件页（应用的 odex / apk 代码），下一次用到就是一次读盘的主缺页；
-        # 换成往 zram 里压匿名页更便宜（docs/slim-android.md 第 7 节）。设置里写 VM_SWAPPINESS 可覆盖。
-        sw=40; lowmem_ram && sw=100
-        echo ${VM_SWAPPINESS:-$sw} > /proc/sys/vm/swappiness
+        swap_policy_apply
         echo 0 > /proc/sys/vm/page-cluster
         # 实验用：kswapd 提前多少开始回收（watermark_scale_factor，万分之几，内核默认 10）。空 = 不动
         if [ -n "$VM_WATERMARK" ] && [ -w /proc/sys/vm/watermark_scale_factor ]; then
@@ -562,7 +579,10 @@ swapfile_on() {
     fi
     [ -n "$SYS" ] && [ -d "$SYS" ] || return 0
     _sf="$SYS/vdswap.img"
-    grep -q "^$_sf " /proc/swaps 2>/dev/null && { touch "$W/swapfile.on" 2>/dev/null || true; return 0; }
+    if grep -q "^$_sf " /proc/swaps 2>/dev/null; then
+        swapfile_policy_on
+        return 0
+    fi
     command -v swapon >/dev/null 2>&1 && command -v mkswap >/dev/null 2>&1 || { t "swapfile: no swapon/mkswap"; return 0; }
     _sf_have=$(( $(stat -c %s "$_sf" 2>/dev/null || echo 0) / 1048576 ))
     if [ "$_sf_have" != "$_sf_n" ]; then
@@ -582,13 +602,17 @@ swapfile_on() {
         chmod 600 "$_sf" 2>/dev/null || true
     fi
     swapon_prio 10 "$_sf" || { mkswap "$_sf" >/dev/null 2>&1 && swapon_prio 10 "$_sf"; } || { t "swapfile: swapon failed"; return 0; }
+    swapfile_policy_on
+    t "swapfile: ${_sf_n} MB on ($_sf, prio 10)"
+}
+
+swapfile_policy_on() {
     if [ ! -f $W/zram.state ]; then
         echo "$(cat /proc/sys/vm/swappiness) $(cat $W/vm.page-cluster.orig 2>/dev/null || cat /proc/sys/vm/page-cluster)" > $W/zram.state
-        echo ${VM_SWAPPINESS:-60} > /proc/sys/vm/swappiness
         echo 0 > /proc/sys/vm/page-cluster
     fi
     touch "$W/swapfile.on" 2>/dev/null || true
-    t "swapfile: ${_sf_n} MB on ($_sf, prio 10)"
+    swap_policy_apply
 }
 swapfile_off() {
     _sf="$SYS/vdswap.img"

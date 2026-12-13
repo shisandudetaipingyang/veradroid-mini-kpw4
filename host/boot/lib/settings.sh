@@ -42,7 +42,7 @@ settings_defaults() {
     KFB_HOLD=70            # 显示：小于屏幕 3% 的首个变化（按钮高亮）暂缓这么多毫秒，和随后的整页变化合成一次刷新（0 = 不暂缓）
     KFB_SMOOTH=2           # 显示：统一刷新模式（0 自定义 / 1 快速 / 2 均衡 / 3 高清 / 4 极速 A2 / 5 DU4 快刷），经 smooth_apply 映射为 legacy 的 KFB_MODE / KFB_HOLD / KFB_SETTLE / KFB_SCROLLWFM
     KFB_ADAPTIVE=0         # 显示：自适应刷新调度器 1 开 0 关（默认关闭，真机 A/B 验收后再开启；支持离散波形 EMA 自校准 + O(1) 滚动合并 + NEON 行指纹缓存）
-    KFB_PWRDOWN=1500       # 显示：阅读态（微信读书 / SINGLE_APP 在前台）EPDC 断电延迟 ms（0 = 每次刷完立刻断电，最大 5000）；减少连续翻页的 EPDC 上电等待
+    KFB_PWRDOWN=1500
     KFB_NEWWIN=0           # 显示：1 = 换了前台应用后，新应用的第一屏整屏闪刷一次（GC16）
     KFB_ANIM_MODE=0        # 显示：翻页动画 0 关 1 跟随手势 2 左 3 右 4 上 5 下
     KFB_ANIM_DIR=2         # 动画方向：0 下 1 上 2 左 3 右（翻下一页通常用左）
@@ -97,7 +97,7 @@ settings_defaults() {
     KFB_ONEPAGE=1          # framework 项目：1 = 系统合成（KFB_HWC=1）时共享缓冲只用一页（省一页 RGBX）。Mini 默认全部黑白机型开启
     KFB_RGB565=1           # framework 项目：1 = 不透明的应用窗口用 RGB565 缓冲（每块缓冲省一半）。Mini 默认全部黑白机型开启
     KFB_Y8=1               # 非彩屏 Y8 (1B/px) 灰度直通：HWC 直接 NEON 写入 /dev/kfb/fb.y8，显示桥零转换 NEON 比对，省 75% 共享显存与带宽；0 = 回退原路径
-    KFB_FASTIO=1           # fsync 策略（libvdshim.so 探测 /dev/kfb/fastio）：1 = 折中（默认）：只对缓存/临时/日志/dex 输出等可丢文件跳过 fsync，数据库（sqlite/leveldb）、系统与包状态、设置、书和进度文件仍真 fsync；2 = 全部 no-op（旧行为，最快，强制重启/断电可能丢最近约 60 秒数据或损坏数据库）；0 = 全部透传真实 fsync
+    KFB_FASTIO=1           # 0 sync, 1 disposable caches/logs only, 2 unsafe global bypass
     USB_ASK=1              # Android 在前台时插上 USB 线：1 = 问要不要切到 USB 传输（回到 Kindle），0 = 不问（usb.sh）
     WIFI_PS=auto           # Wi-Fi 省电：auto（平时省电，传书 / 大量下载时临时关）| on（一直省电）| off（Android 运行时关）
     APP_COMPILE=auto       # 应用预编译（compile.sh）：auto | speed | off
@@ -225,7 +225,14 @@ settings_load() {
         [ -f "$VD/models/old-base.conf" ] && . "$VD/models/old-base.conf"
         [ -f "$VD/models/$MODEL_SUB.conf" ] && . "$VD/models/$MODEL_SUB.conf"
     fi
-    [ "$MODEL_SUB" = pw4 ] && dither_migrate
+    if [ "$MODEL_SUB" = pw4 ]; then
+        KFB_FLASH=0
+        KFB_HOLD=0
+        KFB_SETTLE=8
+        KFB_SMOOTH=1
+        KFB_PWRDOWN=3000
+        dither_migrate
+    fi
     settings_migrate_saverexit
     [ -f "$VD/boot/mini-config.conf" ] && . "$VD/boot/mini-config.conf"
     [ -f "$SYS/settings.conf" ] && . "$SYS/settings.conf"
@@ -260,6 +267,12 @@ settings_load() {
             [ -n "$_am" ] && KFB_SMOOTH=0
         fi
     fi
+    # Re-apply PW4 timing limits after settings.app; leave custom and HD alone.
+    case "${MODEL_SUB:-}:$KFB_SMOOTH" in
+        pw4:1|pw4:2|pw4:4|pw4:5)
+            KFB_HOLD=0
+            [ "${KFB_SETTLE:-99}" -le 8 ] 2>/dev/null || KFB_SETTLE=8 ;;
+    esac
     # 512 MB devices: default to full exit when returning to Kindle, unless the
     # user already set RETURN_MODE. A frozen WeRead + Home sits on ~200 MB and
     # is what LMK then shoots (adj 0) when the user re-opens it.
@@ -280,11 +293,14 @@ smooth_apply() {
     case "$KFB_SMOOTH" in
         1) KFB_MODE=2; KFB_HOLD=0;  KFB_SETTLE=25; KFB_SCROLLWFM=0 ;;
         2) KFB_MODE=0; KFB_HOLD=70; KFB_SETTLE=40; KFB_SCROLLWFM=0
-           [ "${MODEL_SUB:-}" = pw4 ] && { KFB_HOLD=0; KFB_SETTLE=25; } ;;
+           ;;
         3) KFB_MODE=1; KFB_HOLD=0;  KFB_SETTLE=40; KFB_SCROLLWFM=0 ;;
         4) KFB_MODE=2; KFB_HOLD=0;  KFB_SETTLE=20; KFB_SCROLLWFM=1 ;;
         5) KFB_MODE=4; KFB_HOLD=0;  KFB_SETTLE=15; KFB_SCROLLWFM=0 ;;   # DU4 快刷：大块走 4 级灰 DU4，小块仍走 DU；滚动手势不让 A2 抢走
         *) KFB_SMOOTH=0 ;;
+    esac
+    case "${MODEL_SUB:-}:$KFB_SMOOTH" in
+        pw4:1|pw4:2|pw4:4|pw4:5) KFB_HOLD=0; KFB_SETTLE=8 ;;
     esac
 }
 
@@ -412,7 +428,7 @@ settings_apply() {
     # 下一条 P/D 又可能先碰到旧缓冲，导致“设置里选了 6 步，日志还是 12”。
     epd_send ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN
     epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}
-    epd_send HOLD ${KFB_HOLD:-70}
+    epd_send HOLD ${KFB_HOLD:-0}
     epd_send_scroll
     epd_send ADAPTIVE ${KFB_ADAPTIVE:-0}
     # 仅 DNS_MODE 改动时才进容器跑 ndc（避免每次改显示/手势都阻塞命令循环 1–3 秒）

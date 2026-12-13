@@ -268,7 +268,11 @@ helpers_supervise() {
             n=$(cat $W/epd.restarts 2>/dev/null || echo 1)
             t "display bridge (pid $(cat $W/epd.pid)) gone, restarting it (window #$n); last log: $(tail -n 2 $W/epd.log 2>/dev/null | tr '\n' ' ')"
             cp $W/epd.log $W/epd.log.crashed 2>/dev/null
-            display_start; epd_send ADAPTIVE ${KFB_ADAPTIVE:-0}; epd_send REDRAW
+            display_start
+            epd_send ADAPTIVE ${KFB_ADAPTIVE:-0}
+            epd_send HOLD ${KFB_HOLD:-0}
+            epd_send_scroll
+            epd_send REDRAW
         fi
     fi
     if [ -f $W/input.pid ] && ! alive $W/input.pid && [ ! -f $W/frozen ]; then
@@ -664,7 +668,14 @@ watchdog() {
             [ -f $W/booted ] && type appslim_tick >/dev/null 2>&1 && appslim_tick
             single_app_guard
             turbo_bg_trim_tick
-            type weread_profile_aot_tick >/dev/null 2>&1 && weread_profile_aot_tick
+            if [ -s "$W/single_app.started" ] && [ ! -f "$W/weread.profile.aot.done" ] &&
+               type weread_profile_aot_tick >/dev/null 2>&1; then
+                read -r _wd_now _ < /proc/uptime
+                if [ "${_wd_now%%.*}" -ge "${_wd_aot_next:-0}" ]; then
+                    _wd_aot_next=$(( ${_wd_now%%.*} + 30 ))
+                    weread_profile_aot_tick
+                fi
+            fi
         fi
         type bat_log >/dev/null 2>&1 && bat_log
         if [ -f $W/saver_frozen ] || [ -f $W/frozen ]; then BAT_POKE_T=0; else bat_poke_tick; fi

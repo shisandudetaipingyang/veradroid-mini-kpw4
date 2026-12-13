@@ -473,16 +473,12 @@ single_app_boot() {
         t "[direct-boot] $SINGLE_APP running, scheduling 60s stability check before resetting boot-fail-count"
         ( sleep 60; [ -f "$W/pid" ] && kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null && adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1 && { printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true; sync 2>/dev/null || true; t "[direct-boot] 60s stability confirmed, boot-fail-count reset to 0"; } ) </dev/null >>"$LOG" 2>&1 &
     fi
-    # Batch post-launch cleanup into 1 adb_sh round-trip (KPW4 512MB: keep VeraIME warm on 512MB for instant search keyboard)
-    _sa_post="am force-stop com.android.defcontainer >/dev/null 2>&1"
-    _sa_mark_media=0
-    if [ ! -f "$SYS/data/.vd-media-disabled" ] && pkg_installed com.android.providers.media; then
-        _sa_post="pm disable-user --user 0 com.android.providers.media >/dev/null 2>&1; $_sa_post"
-        _sa_mark_media=1
+    if [ "$_sa_up" = 1 ]; then
+        read -r _sa_time _ < /proc/uptime
+        echo "${_sa_time%%.*}" > "$W/single_app.started" 2>/dev/null || true
+    else
+        : > "$W/single_app.started" 2>/dev/null || true
     fi
-    adb_sh "$_sa_post" >/dev/null 2>&1 || true
-    [ "$_sa_mark_media" = 1 ] && { : > "$SYS/data/.vd-media-disabled" 2>/dev/null || true; }
-    : > "$W/single_app.started" 2>/dev/null || true
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
     # 单应用直达模式没有 VeraHome 的任务栈监听，不会有人发 "fg <包名>"。不补这一次，appprofiles.conf 里的
@@ -492,7 +488,7 @@ single_app_boot() {
         appprof_fg "$SINGLE_APP" || true
         t "[single-app] applied display profile for $SINGLE_APP"
     fi
-    t "[single-app] launched $SINGLE_APP, reclaimed bg processes (audio=${SINGLE_APP_AUDIO:-1})"
+    t "[single-app] dispatch $SINGLE_APP (up=$_sa_up)"
     return 0
 }
 
@@ -501,8 +497,10 @@ single_app_boot() {
 is_charging_now() {
     for _ic_s in /sys/class/power_supply/*/status; do
         [ -r "$_ic_s" ] || continue
-        case "$(cat "$_ic_s" 2>/dev/null)" in
+        read -r _ic_state < "$_ic_s" || continue
+        case "$_ic_state" in
             Charging|Full) return 0 ;;
+            Discharging|"Not charging") return 1 ;;
         esac
     done
     [ "$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null | tr -cd '0-9')" = 1 ] && return 0
@@ -510,16 +508,22 @@ is_charging_now() {
 }
 
 # Runs at most once per session AND at most once per 24h ($SYS/data/.weread-profile-aot.ts),
-# ONLY while charging AND (screensaver active OR >=180s after boot with no recent reading input).
+# Wait for a running reader and a charging window, never run dexopt inline.
 weread_profile_aot_tick() {
-    [ "${WEREAD_AUTO_AOT:-0}" = 1 ] || return 0
+    case "${WEREAD_AUTO_AOT:-auto}" in
+        auto) [ "${MODEL_SUB:-}" = pw4 ] && [ "${SINGLE_APP:-}" = com.tencent.weread.eink ] || return 0 ;;
+        1) ;;
+        *) return 0 ;;
+    esac
+    [ "${APP_COMPILE:-auto}" != off ] && [ -s "$W/single_app.started" ] || return 0
+    [ ! -f "$W/idlefz" ] && [ ! -f "$W/restarting" ] || return 0
     [ -f "$W/weread.profile.aot.done" ] && return 0
     [ -f "$W/booted" ] || return 0
     [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/installing" ] && return 0
     alive "$W/aot.pid" && return 0
     ab_stopping && return 0
     _wa_pkg=${SINGLE_APP:-com.tencent.weread.eink}
-    [ -n "$_wa_pkg" ] && [ "$_wa_pkg" != none ] && [ "$_wa_pkg" != default ] || return 0
+    case "$_wa_pkg" in ""|none|default|*[!A-Za-z0-9_.]*) return 0 ;; esac
     pkg_installed "$_wa_pkg" || return 0
     _wa_stamp="$SYS/data/.weread-profile-aot.ts"
     _wa_epoch=$(date +%s 2>/dev/null || echo 0)
@@ -530,28 +534,26 @@ weread_profile_aot_tick() {
             return 0
         fi
     fi
-    is_charging_now || return 0
     _wa_ready=0
     if [ -f "$W/saver_nofreeze" ] || [ "$(cat "$W/sleep.cur" 2>/dev/null)" = saver ]; then
         _wa_ready=1
     else
-        _wa_b=$(cat "$W/booted" 2>/dev/null | tr -cd '0-9')
+        _wa_b=$(cat "$W/single_app.started" 2>/dev/null | tr -cd '0-9')
         _wa_up=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
-        if [ -n "$_wa_b" ] && [ $((_wa_up - _wa_b)) -ge 15 ] 2>/dev/null; then
+        if [ -n "$_wa_b" ] && [ $((_wa_up - _wa_b)) -ge 180 ] 2>/dev/null; then
             _wa_ready=1
         fi
     fi
     [ "$_wa_ready" = 1 ] || return 0
-    : > "$W/weread.profile.aot.done" 2>/dev/null || true
     (
+        is_charging_now || exit 0
         read -r _wa_pid _ < /proc/self/stat 2>/dev/null || _wa_pid=$$
         echo "$_wa_pid" > "$W/aot.pid" 2>/dev/null || true
         _wa_hb_pid=
         _wa_cleanup() {
             [ -n "$_wa_hb_pid" ] && kill "$_wa_hb_pid" 2>/dev/null || true
             rm -f "$W/aot.pid"
-            if type epd_send >/dev/null 2>&1; then
-                epd_send FREEZE 0 2>/dev/null || true
+            if [ -f "$W/weread.profile.aot.done" ] && type epd_send >/dev/null 2>&1; then
                 epd_send FULL 2>/dev/null || true
             fi
         }
@@ -562,6 +564,7 @@ weread_profile_aot_tick() {
         [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null || exit 0
         [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/installing" ] && exit 0
         is_charging_now || exit 0
+        : > "$W/weread.profile.aot.done" 2>/dev/null || true
         _wa_msg_cn="请勿操作 kindle，请勿拔掉充电器，正在优化中！"
         if type epd_send >/dev/null 2>&1; then
             epd_send BADGE 10000 t boot "OPTIMIZING|$_wa_msg_cn" 2>/dev/null || true
@@ -582,8 +585,15 @@ weread_profile_aot_tick() {
         _wa_rc=$?
         _wa_t1=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
         if [ "$_wa_rc" -eq 0 ]; then
-            _wa_chk=$(adb_sh_t 15 "dumpsys package $_wa_pkg | grep 'compilation_filter=' || true" 2>/dev/null || true); case "$_wa_chk" in *compilation_filter=speed-profile*) date +%s > "$_wa_stamp" 2>/dev/null || true; t "[turbo] $_wa_pkg speed-profile AOT completed in $((_wa_t1 - _wa_t0))s" ;; *) t "[turbo] $_wa_pkg speed-profile AOT unverified in $((_wa_t1 - _wa_t0))s" ;; esac
-            type epd_send >/dev/null 2>&1 && epd_send BADGE 3000 t ok "DONE|优化完成，可以正常使用" 2>/dev/null || true
+            _wa_chk=$(adb_sh_t 15 "dumpsys package $_wa_pkg | grep -E 'compilation_filter=|status=' || true" 2>/dev/null || true)
+            case "$_wa_chk" in
+                *compilation_filter=speed-profile*|*status=speed-profile*)
+                    date +%s > "$_wa_stamp" 2>/dev/null || true
+                    t "[turbo] $_wa_pkg speed-profile AOT completed in $((_wa_t1 - _wa_t0))s"
+                    type epd_send >/dev/null 2>&1 && epd_send BADGE 3000 t ok "DONE|优化完成，可以正常使用" 2>/dev/null || true
+                    ;;
+                *) t "[turbo] $_wa_pkg speed-profile AOT unverified" ;;
+            esac
         else
             _wa_msg=$(printf '%s' "$_wa_out" | tr '\r\n' ' ' | cut -c1-200)
             t "[turbo] $_wa_pkg speed-profile AOT skipped/failed (rc=$_wa_rc, $((_wa_t1 - _wa_t0))s): ${_wa_msg:-no output}"
@@ -660,6 +670,7 @@ mini_installing_flag_clear() {
 # stop.sh 正在跑（它把自己的 pid 写在 /tmp/veradroid-stop.pid）：after_boot 不再往后台分新的子 shell
 ab_stopping() { ab_sp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null); [ -n "$ab_sp" ] && kill -0 "$ab_sp" 2>/dev/null; }
 after_boot() {
+    type fastio_publish >/dev/null 2>&1 && fastio_publish
     # Re-assert binder before waiting — covers init races that hide the node.
     binder_repair 2>/dev/null || true
     local i=0 w=1 n t0 el P0
@@ -674,6 +685,7 @@ after_boot() {
         [ -n "$P" ] && kill -0 "$P" 2>/dev/null || return 0
         # Android was restarted while we waited: the new start has its own after_boot.
         [ -z "$P0" ] || [ "$P" = "$P0" ] || return 0
+        [ -n "$P0" ] || P0=$P
         # Single adb_sh per poll: check boot_completed and (on no-seccomp 4.1 kernels) stop mediacodec/mediaextractor once.
         if [ -z "$MEDIA_STOPPED" ] && [ "$_ab_nosec" = 1 ]; then
             _ab_poll=$(adb_sh 'bc=$(getprop sys.boot_completed); [ "$bc" = 1 ] && echo __BOOT__; if [ -n "$(getprop init.svc.mediacodec)" ]; then setprop ctl.stop mediacodec; setprop ctl.stop mediaextractor; echo __MC_STOP__; fi' 2>/dev/null || true)
@@ -711,32 +723,42 @@ after_boot() {
     # 有些机型/模拟器上 epd 收不到 Android 首帧，splash_end 的 FULL 也可能落在 e-ink 尚未就绪时；
     # 开机完成后再强制一次整页 GC16，避免停在原生 Kindle/黑屏。
     epd_send FULL
-    _ab_sleep_ms 200
     # 下面这些都是写进 Android 数据库后就一直有效的设置（settings / pm disable）。每个版本只做一次；
     # 合并为单次 adb_sh 减少容器进入开销。
     ABV=$(cat $SYS/version 2>/dev/null); ABM=$SYS/data/.vd-afterboot
     AB_ONCE=
     [ -n "$ABV" ] && [ "$(cat $ABM 2>/dev/null)" = "$ABV" ] || AB_ONCE=1
+    _ab_once_cmd=
+    _ab_trim_cmd=
+    _ab_anim=
+    _ab_retry=0
     if [ -n "$AB_ONCE" ]; then
-        _ab_once_cmd='settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0; settings put global device_provisioned 1; settings put secure user_setup_complete 1; pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0'
+        _ab_once_cmd='settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0; settings put global device_provisioned 1; settings put secure user_setup_complete 1; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0'
+        _ab_trim_cmd='pm disable-user --user 0 android.ext.services'
         if lowmem; then
             set -- $(heap_values); hg=$1; hs=$2   # 和 heap_fix 一致（memory.sh）
-            _ab_once_cmd="$_ab_once_cmd; for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 \$p >/dev/null 2>&1; done; setprop dalvik.vm.heapgrowthlimit $hg; setprop dalvik.vm.heapsize $hs"
-            adb_sh "$_ab_once_cmd" >/dev/null 2>&1 || true
-            t "low-ram: disabled extra pkgs"
-        else
-            adb_sh "$_ab_once_cmd" >/dev/null 2>&1 || true
+            _ab_trim_cmd="$_ab_trim_cmd; for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 \$p >/dev/null 2>&1; done; true"
+            _ab_once_cmd="$_ab_once_cmd; setprop dalvik.vm.heapgrowthlimit $hg; setprop dalvik.vm.heapsize $hs"
         fi
     fi
     # 低内存机型（< 700MB）首次开机归零系统动画，避免 60Hz 过渡动画白烧 CPU；仅首次执行且不覆盖用户手动覆写
     if lowmem_ram && [ ! -f "$SYS/data/.vd-anim-zero" ]; then
-        adb_sh 'for k in window_animation_scale transition_animation_scale animator_duration_scale; do v=$(settings get global $k 2>/dev/null | tr -d "\r\n"); case "$v" in ""|null|1|1.0) settings put global $k 0 ;; esac; done' >/dev/null 2>&1 \
-            && : > "$SYS/data/.vd-anim-zero" 2>/dev/null \
-            && t "low-ram: zero animation scales applied (first boot)" || true
+        _ab_anim=1
+        _ab_once_cmd="${_ab_once_cmd:+$_ab_once_cmd; }"'for k in window_animation_scale transition_animation_scale animator_duration_scale; do
+            v=$(settings get global "$k") || exit 1
+            case "$v" in ""|null|1|1.0) settings put global "$k" 0 || exit 1 ;; esac
+        done'
+    fi
+    if [ -n "$_ab_once_cmd" ]; then
+        if adb_sh "$_ab_once_cmd" >/dev/null 2>&1; then
+            [ -z "$_ab_anim" ] || : > "$SYS/data/.vd-anim-zero"
+        else
+            _ab_retry=1
+        fi
     fi
     slim_after_boot
     unknown_sources_allow
-    lmk_tune          # 运行时参数，不持久：每次开机都要做
+    ( lmk_tune ) </dev/null >>"$LOG" 2>&1 &
     proc_limit_apply  # 机型文件的 PROC_LIMIT（memory.sh）：同样不持久
     trust_unlock      # 剪贴板可读（见 trust_unlock）
     for _md in "$SYS/data/media" "$SYS/data/media/0"; do
@@ -893,7 +915,7 @@ RDME
     # Always force verify-at-runtime before preinstall so first-boot WeRead install completes in ~20s on 512MB Kindles.
     if mini_preinstall_apk_pending; then
         mini_installing_flag_set
-        adb_sh 'setprop pm.dexopt.install verify-at-runtime' >/dev/null 2>&1 || true
+        [ "$_ab_dx" = verify-at-runtime ] || adb_sh 'setprop pm.dexopt.install verify-at-runtime' >/dev/null 2>&1 || true
     fi
     _ab_seen=" "
     for _ad in "$SYS/preinstall" /mnt/us/veradroid-mini-apks /mnt/us/documents/veradroid-mini-apks; do
@@ -956,46 +978,74 @@ RDME
     rmdir "$SYS/preinstall" 2>/dev/null || true
     # 输入法：VeraIME 装好后确保在已启用列表中；仅当默认输入法为空或所属包已卸载时才设为默认，保留用户第三方输入法
     if [ -n "$AB_ONCE" ] && pkg_installed com.veradroid.ime; then
-        ime='com.veradroid.ime/.VeraImeService'
-        cur_en=$(adb_sh 'settings get secure enabled_input_methods' 2>/dev/null | tr -d "\r\n'\"\\\`\$")
-        case "$cur_en" in
-            ''|null) adb_sh "settings put secure enabled_input_methods '$ime'" >/dev/null 2>&1 ;;
-            *"$ime"*) ;;
-            *) adb_sh "settings put secure enabled_input_methods '${cur_en}:${ime}'" >/dev/null 2>&1 ;;
-        esac
-        cur_def=$(adb_sh 'settings get secure default_input_method' 2>/dev/null | tr -d '\r\n')
-        def_pkg=${cur_def%%/*}
-        if [ -z "$cur_def" ] || [ "$cur_def" = null ] || [ -z "$def_pkg" ] || ! pkg_installed "$def_pkg"; then
-            adb_sh "settings put secure default_input_method '$ime'" >/dev/null 2>&1
-            t "after_boot: VeraIME enabled (default)"
-        else
-            t "after_boot: VeraIME enabled (kept default $cur_def)"
-        fi
+        adb_sh 'ime=com.veradroid.ime/.VeraImeService
+            en=$(settings get secure enabled_input_methods) || exit 1
+            case ":$en:" in
+                *":$ime:"*) ;;
+                ::|:null:) settings put secure enabled_input_methods "$ime" ;;
+                *) settings put secure enabled_input_methods "$en:$ime" ;;
+            esac
+            cur=$(settings get secure default_input_method) || exit 1
+            pkg=${cur%%/*}
+            if [ -z "$pkg" ] || [ "$pkg" = null ] || ! pm path "$pkg" 2>/dev/null | grep -q "^package:"; then
+                settings put secure default_input_method "$ime"
+            fi' >/dev/null 2>&1 || _ab_retry=1
     fi
-    [ -n "$AB_ONCE" ] && [ -n "$ABV" ] && echo "$ABV" > $ABM
     # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
     dns_apply
     single_app_boot || true
     # Guarantee ADAPTIVE + HOLD + NOBLACK are pushed to veradroid-epd on every boot
     if type epd_send >/dev/null 2>&1; then
-        epd_send ADAPTIVE "${KFB_ADAPTIVE:-1}" 2>/dev/null || true
+        epd_send ADAPTIVE "${KFB_ADAPTIVE:-0}" 2>/dev/null || true
         epd_send HOLD "${KFB_HOLD:-0}" 2>/dev/null || true
+        type epd_send_scroll >/dev/null 2>&1 && epd_send_scroll || true
         epd_send NOBLACK 2>/dev/null || true
     fi
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
-    weread_speed_aot || true
+    # One worker, tied to this container. Keep package changes off the launch path.
+    (
+        sleep 12
+        ab_stopping && exit 0
+        [ "$P0" = "$(cat "$W/pid" 2>/dev/null)" ] && kill -0 "$P0" 2>/dev/null || exit 0
+        [ ! -f "$W/frozen" ] && [ ! -f "$W/saver_frozen" ] || exit 0
+        after_boot_maintenance
+    ) </dev/null >>"$LOG" 2>&1 &
+}
+
+after_boot_maintenance() {
+    if [ -n "$_ab_trim_cmd" ]; then
+        adb_sh "$_ab_trim_cmd" >/dev/null 2>&1 || _ab_retry=1
+    fi
+    if [ -f "$W/single_app.started" ]; then
+        single_app_cleanup
+    fi
     # 12 / 24 小时制跟 Kindle（tz.sh；值没变就不写）
     type time_format_apply >/dev/null 2>&1 && time_format_apply
     type tz_sync_live >/dev/null 2>&1 && tz_sync_live       # 开机前按偏移猜的时区，后台已经查到准确名字时换掉
     shizuku_start
     # Avoid 56s app_process CPU storm on subsequent boots when bootblock already completed
     if [ ! -f "$SYS/data/.vd-bootblock.done" ] || [ -n "$AB_ONCE" ]; then
-        type boot_block_apply >/dev/null 2>&1 && ! ab_stopping && ( boot_block_apply && : > "$SYS/data/.vd-bootblock.done" ) </dev/null >>$LOG 2>&1 &
+        type boot_block_apply >/dev/null 2>&1 && ! ab_stopping && boot_block_apply && : > "$SYS/data/.vd-bootblock.done"
     fi
     if ! { type single_app_active >/dev/null 2>&1 && single_app_active; }; then
-        type appslim_all >/dev/null 2>&1 && ! ab_stopping && ( appslim_all boot ) </dev/null >>$LOG 2>&1 &
+        type appslim_all >/dev/null 2>&1 && ! ab_stopping && appslim_all boot
     fi
+    [ "$_ab_retry" = 0 ] && [ -n "$AB_ONCE" ] && [ -n "$ABV" ] && echo "$ABV" > "$ABM"
+    return 0
+}
+
+single_app_cleanup() {
+    # Batch post-launch cleanup into 1 adb_sh round-trip (KPW4 512MB: keep VeraIME warm on 512MB for instant search keyboard)
+    _sa_post="am force-stop com.android.defcontainer >/dev/null 2>&1"
+    _sa_mark_media=0
+    if [ ! -f "$SYS/data/.vd-media-disabled" ] && pkg_installed com.android.providers.media; then
+        _sa_post="pm disable-user --user 0 com.android.providers.media >/dev/null 2>&1; $_sa_post"
+        _sa_mark_media=1
+    fi
+    adb_sh "$_sa_post" >/dev/null 2>&1 || return 0
+    [ "$_sa_mark_media" = 1 ] && { : > "$SYS/data/.vd-media-disabled" 2>/dev/null || true; }
+    return 0
 }
 
 # 小内存机型（< 700 MB：PW5 / KT5 / KT6 / 老机型）：ActivityManager 按“内存 + 屏幕尺寸”给 lmkd 选杀进程的门槛，

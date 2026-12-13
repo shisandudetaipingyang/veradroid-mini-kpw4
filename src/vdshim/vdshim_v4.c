@@ -446,10 +446,8 @@ int fallocate64(int fd, int mode, off64_t offset, off64_t len)
 }
 
 /*
- * Optional async fsync (inspired by libeatmydata):
- * When /dev/kfb/fastio exists (host KFB_FASTIO=1), fsync/fdatasync/syncfs on valid fds return 0
- * immediately instead of stalling 10-80ms on slow eMMC + loop ext4 double-journal commits.
- * Host mounts with commit=60 and runs sync before sleep/stop/shutdown to preserve data safety.
+ * Mode 1 skips disposable cache/log writes only. Mode 2 also bypasses
+ * database and filesystem barriers and may lose data on power failure.
  * Set VDSHIM_FASTIO_FLAG in tests to override the flag path without the 10s cache.
  */
 
@@ -819,7 +817,7 @@ static int fastio_enabled(void)
     static volatile int cached = 0;
     struct timespec ts;
     long now = (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) ? (long)ts.tv_sec : 0;
-    if (last_sec == -100 || now - last_sec >= 10 || now < last_sec) {
+    if (last_sec == -100 || now - last_sec >= (cached ? 10 : 1) || now < last_sec) {
         cached = read_fastio_mode("/dev/kfb/fastio");
         last_sec = now;
     }
@@ -838,15 +836,19 @@ static int fastio_check_fd(int fd)
     return 0;
 }
 
-static int is_wal_or_log_fd(int fd)
+static int disposable_fd(int fd)
 {
     char l[300];
     fd_link(fd, l, sizeof(l));
     size_t n = strlen(l);
-    if (n >= 4 && !strcmp(l + n - 4, "-wal")) return 1;
-    if (strstr(l, "/log/") || strstr(l, "/logs/") || strstr(l, "/BusReport/") ||
-        strstr(l, "wr.log") || strstr(l, "bugly_db")) return 1;
-    return 0;
+    if (!n || n == sizeof(l) - 1 || strstr(l, "/databases/") ||
+        strstr(l, ".db") || strstr(l, ".sqlite") || strstr(l, "leveldb") ||
+        strstr(l, "-wal") || strstr(l, "-journal") || strstr(l, "-shm")) return 0;
+    if (strncmp(l, "/data/user/", 11) && strncmp(l, "/data/data/", 11) &&
+        strncmp(l, "/storage/emulated/", 18) && strncmp(l, "/data/media/", 12)) return 0;
+    return strstr(l, "/cache/") || strstr(l, "/code_cache/") ||
+           strstr(l, "/log/") || strstr(l, "/logs/") || strstr(l, "/BusReport/") ||
+           (n >= 7 && !strcmp(l + n - 7, "/wr.log"));
 }
 
 static int fastio_should_skip(int fd)
@@ -854,10 +856,10 @@ static int fastio_should_skip(int fd)
     int mode = fastio_enabled();
     if (!mode) return 0;
     if (mode == 2) return 1;
-    const char *sel = getenv("VDSHIM_SELECTIVE_WAL");
-    if ((!sel || sel[0] != '0') && is_weread_proc())
-        return is_wal_or_log_fd(fd);
-    return 1;
+    int saved = errno;
+    int skip = disposable_fd(fd);
+    errno = saved;
+    return skip;
 }
 
 int fsync(int fd)
@@ -882,7 +884,7 @@ int fdatasync(int fd)
 
 int syncfs(int fd)
 {
-    if (fastio_enabled()) return fastio_check_fd(fd);
+    if (fastio_enabled() == 2) return fastio_check_fd(fd);
     static int (*real_fn)(int);
     if (!real_fn) real_fn = (int (*)(int))dlsym(RTLD_NEXT, "syncfs");
     if (real_fn) return real_fn(fd);
