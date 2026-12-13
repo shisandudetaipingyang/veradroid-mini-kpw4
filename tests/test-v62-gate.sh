@@ -10,7 +10,8 @@ ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$1"; }
 
 # 1. POSIX sh syntax check on modified host scripts
-for f in host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh; do
+for f in host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh \
+         host/boot/lib/memory.sh host/boot/lib/settings.sh; do
     if sh -n "$HERE/$f"; then ok "sh -n $f"; else fail "sh -n $f"; fi
 done
 

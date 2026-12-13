@@ -403,7 +403,126 @@ fi
 grep -q 'LIFELINE_RUN/dropbear' "$_V44_HS/lib/lifeline.sh" && ok "v4.5: dropbear copied to tmpfs before exec (no USB lock)" || notok "v4.5: dropbear copied to tmpfs before exec (no USB lock)"
 grep -q 'SINGLE_APP}:seg' "$_V44_HS/lib/memory.sh" && ok "v4.5: single_app_protect covers :seg" || notok "v4.5: single_app_protect covers :seg"
 grep -q 'keep VeraIME warm on 512MB' "$_V44_HS/lib/afterboot.sh" && ok "v4.5: VeraIME kept warm on 512MB" || notok "v4.5: VeraIME kept warm on 512MB"
-grep -q 'for lrs_t in 30 60 120 180' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: earlier LMK re-tune 30/60/120/180s" || notok "v4.5: earlier LMK re-tune 30/60/120/180s"
+# PW4 regressions. Run the actual shell helpers with private state and mock devices.
+
+_lib=$_V44_HS/lib
+if (
+    set +u
+    . "$_lib/settings.sh"
+    SYS=$TMPROOT/display; VD=$SYS
+    mkdir -p "$SYS"
+    settings_migrate_idle() { :; }
+    settings_migrate_saverexit() { :; }
+    dither_migrate() { :; }
+    model_sub() { echo pw4; }
+    lowmem_ram() { return 0; }
+    lowmem() { return 0; }
+    kindle_ui_mode() { echo stop; }
+    single_app_active() { return 0; }
+    printf '%s\n' KFB_SMOOTH=5 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
+    settings_load
+    [ "$KFB_HOLD:$KFB_SETTLE" = 24:18 ] || exit 1
+    printf '%s\n' KFB_SMOOTH=0 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
+    settings_load
+    [ "$KFB_HOLD:$KFB_SETTLE" = 0:0 ]
+); then ok "PW4 DU4 coalesces frames and preserves custom mode"; else notok "PW4 DU4 timing"; fi
+
+if (
+    . "$_lib/watchdog.sh"
+    W=$TMPROOT/wd; X=$W; LOG=$W/log; mkdir -p "$W"
+    t() { :; }
+    adb_sh_t() { echo 1; }
+    lmk_tune() { echo tuned >> "$W/tunes"; }
+    trust_unlock() { :; }
+    echo 11 > "$W/ss.pid"
+    watch_system_server 12
+    : > "$W/booted"
+    watch_system_server 11
+    watch_system_server 12
+    watch_system_server 12
+    wait
+    [ "$(cat "$W/tunes")" = tuned ] && [ "$(cat "$W/ss.pid")" = 12 ]
+); then ok "LMK tunes once on a real server change"; else notok "LMK server change"; fi
+
+if (
+    . "$_lib/watchdog.sh"
+    W=$TMPROOT/wifi; X=$W; mkdir -p "$W/ctl"
+    MODEL_SUB=pw4 SINGLE_APP=com.tencent.weread.eink WIFI_PS=auto SINGLE_APP_AUTOWIFI=0
+    wifi_ps_tick() { echo "$WIFI_PS"; }
+    wifi_ps_restore() { echo restored; }
+    : > "$W/single_app.started"
+    [ "$(reading_wifi_tick)" = off ] || exit 1
+    : > "$X/ctl/sleep"
+    [ "$(reading_wifi_tick)" = restored ] && [ "$(WIFI_PS=on reading_wifi_tick)" = on ]
+); then ok "WeRead auto Wi-Fi awake and sleep"; else notok "WeRead Wi-Fi"; fi
+
+if (
+    . "$_lib/afterboot.sh"
+    VD=$TMPROOT/aot; ROOTFS=$VD/rootfs
+    mkdir -p "$ROOTFS/system/fonts" "$VD/bin"
+    : > "$ROOTFS/system/fonts/DroidSansFallback.ttf"
+    export FB_LOG=$VD/rendered
+    printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$FB_LOG"' > "$VD/bin/fbink"
+    chmod +x "$VD/bin/fbink"
+    _wa_font=$(weread_aot_font)
+    weread_aot_notice -c
+    _wa_font=
+    weread_aot_notice
+    grep -q -- '-t regular=.*DroidSansFallback.ttf,px=36,padding=BOTH' "$FB_LOG" &&
+        grep -q -- '-t regular=.*px=22' "$FB_LOG" &&
+        grep -Fq 'Optimizing WeRead... Do NOT touch or unplug Kindle!' "$FB_LOG"
+); then ok "AOT CJK notice, badge and ASCII fallback"; else notok "AOT rendering"; fi
+
+if (
+    . "$_lib/afterboot.sh"
+    SYS=$TMPROOT/slim SINGLE_APP=com.tencent.weread.eink
+    APPSLIM_CONF=$SYS/policy
+    mkdir -p "$SYS/data/app/$SINGLE_APP-1"
+    echo "$SINGLE_APP rules" > "$APPSLIM_CONF"
+    apk="$SYS/data/app/$SINGLE_APP-1/base.apk"
+    : > "$apk"
+    appslim_apply() { echo applied >> "$SYS/calls"; }
+    single_app_slim
+    single_app_slim
+    echo update >> "$apk"
+    single_app_slim
+    [ "$(wc -l < "$SYS/calls")" -eq 2 ]
+); then ok "appslim skips repeat boot and detects APK change"; else notok "appslim stamp"; fi
+
+if (
+    . "$_lib/memory.sh"
+    LMK_MEMINFO=$TMPROOT/meminfo
+    echo 'MemAvailable: 92160 kB' > "$LMK_MEMINFO"
+    memory_pressure && exit 1
+    echo 'MemAvailable: 92159 kB' > "$LMK_MEMINFO"
+    memory_pressure && grep -q 'memory_pressure && .*vdloopdio.*--drop' "$_lib/memory.sh" &&
+        grep -Fq 'CACHE_DEDUP_S:-30' "$_lib/memory.sh"
+); then ok "dedup checks every 30s below 90 MiB"; else notok "dedup pressure gate"; fi
+if ! grep -q 'send-trim-memory com.veradroid.mini' "$_lib/watchdog.sh" &&
+    grep -q 'com.veradroid.mini) _sap_adj=-' "$_lib/memory.sh"; then
+    ok "panel protected and never trimmed"
+else notok "panel protection"; fi
+
+if (
+    W=$TMPROOT/gov; mkdir -p "$W"
+    sed 's|/sys/devices/system/cpu/cpu\*/cpufreq/scaling_governor|"$W/governor"|g' "$_lib/memory.sh" > "$W/mock.sh"
+    . "$W/mock.sh"
+    t() { :; }
+    MODEL_SUB=pw4
+    echo $$ > "$W/pid"
+    echo ondemand > "$W/governor"
+    sleep() { [ "$1" = 150 ] || exit 1; exit 0; }
+    cpu_gov_set performance
+    cpu_gov_restore
+    [ "$(cat "$W/governor")" = performance ] || exit 1
+    cpu_gov_restore force
+    [ "$(cat "$W/governor")" = ondemand ] || exit 1
+    sleep() { [ "$1" = 150 ] || exit 1; }
+    cpu_gov_set performance
+    wait
+    [ "$(cat "$W/governor")" = ondemand ] &&
+        awk '/single_app_boot \|\| true/{launched=1} launched && /cpu_gov_restore force/{ok=1} END{exit !ok}' "$_lib/afterboot.sh"
+); then ok "hold performance through dispatch with 150s cap"; else notok "boot governor"; fi
 grep -q 'single_app_protect 2>/dev/null' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: watchdog continuously protects WeRead+:seg" || notok "v4.5: watchdog continuously protects WeRead+:seg"
 if [ -f "$_V44_HS/appprofiles.conf" ]; then
     grep -q '^com\.tencent\.weread\.eink KFB_SMOOTH=5;KFB_FLASH=8;KFB_DARKEN=1;KFB_CONTRAST=1\.5;' "$_V44_HS/appprofiles.conf" && ok "v4.5: WeRead fast dark DU4 profile" || notok "v4.5: WeRead fast dark DU4 profile"

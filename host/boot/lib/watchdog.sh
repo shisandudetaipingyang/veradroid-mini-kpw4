@@ -170,7 +170,7 @@ do_exit() {
         if android_freeze; then
             touch $W/frozen
             cpu_gov_tune_restore 2>/dev/null || true
-            cpu_gov_restore 2>/dev/null || true   # android_freeze 切到 powersave 是给屏保用的；回到 Kindle 界面要恢复原来的调速器
+            cpu_gov_restore force 2>/dev/null || true   # android_freeze 切到 powersave 是给屏保用的；回到 Kindle 界面要恢复原来的调速器
             input_release
             wifi_ps_restore 2>/dev/null || true   # 回到 Kindle：Wi-Fi 省电交还 Kindle（WIFI_PS=off / auto 临时关掉的）
             wifi_restore_iface 2>/dev/null || true   # 回到 Kindle：清除 disableInterfaces.wifi=(1)，避免原生 Kindle Wi-Fi 失效
@@ -397,17 +397,16 @@ host_oom_protect() {
     [ "${1:-}" = host-only ] || { type single_app_protect >/dev/null 2>&1 && single_app_protect 2>/dev/null || true; }
     return 0
 }
-# system_server 重启以后 ActivityManager 到 systemReady 才把它挑的原厂大屏档写给 lmkd（PW4 实测重启后 +72 s，另一台 4 分钟内），
-# 上面 +20 s 那一次早于它、会被盖掉（GitHub #28/#42）。在重启后 +90 / +180 / +260 s 再补三次；Android 换了 / 又重启了就不补，
-# 冻着（屏保）时跳过（AM 也冻着，解冻后下面的定时补发会补）。只是后台 sleep，不设闹钟、不拿唤醒锁，不会把 Kindle 从休眠里叫醒。
-lmk_restart_steps() { # 重启后的 system_server pid
-    read -r lrs_0 _ < /proc/uptime; lrs_0=${lrs_0%%.*}; lrs_0=$((lrs_0 - 20))   # 发现重启后先 sleep 20 了
-    for lrs_t in 30 60 120 180; do
-        read -r lrs_n _ < /proc/uptime; lrs_n=${lrs_n%%.*}
-        [ $((lrs_0 + lrs_t - lrs_n)) -le 0 ] || sleep $((lrs_0 + lrs_t - lrs_n))
-        [ "$(cat $W/ss.pid 2>/dev/null)" = "$1" ] && kill -0 "$P" 2>/dev/null || return 0
-        [ -f $W/frozen ] || [ -f $W/saver_frozen ] || lmk_tune
-    done
+# Wait for the replacement server to finish booting before sending thresholds once.
+watch_system_server() {
+    [ -f "$W/booted" ] && [ -n "$1" ] || return 0
+    _wd_ss=
+    IFS= read -r _wd_ss 2>/dev/null < "$W/ss.pid" || :
+    [ "$1" != "$_wd_ss" ] || return 0
+    [ "$(adb_sh_t 5 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] || return 0
+    echo "$1" > "$W/ss.pid" || return 0
+    t "system_server restarted ($_wd_ss -> $1): re-tuning lmkd"
+    ( lmk_tune; trust_unlock ) </dev/null >>"$LOG" 2>&1 &
 }
 # cmd_listen 在独立进程中写盘 $SYS/settings.conf，watchdog 按 mtime 检测变化并仅在变更时重载，
 # 避免 wifi_ps_tick / net_watch_tick 等继续沿用开机时的旧环境变量。
@@ -544,9 +543,7 @@ single_app_autowifi_tick() {
     fi
     return 0
 }
-# Pillar 3: On-Demand VeraIME & MiniStub Memory Trim (<700 MB devices).
-# When WeRead is foreground and neither MiniPanelActivity nor IME window is visible for >=30s,
-# trim both processes to COMPLETE at most once per 120s (zero CPU spike during cooldown).
+# Keep the panel resident. Only inspect IME visibility under memory pressure.
 turbo_bg_trim_tick() {
     type lowmem_ram >/dev/null 2>&1 && lowmem_ram || return 0
     [ -f "$W/booted" ] || return 0
@@ -556,8 +553,9 @@ turbo_bg_trim_tick() {
     if [ "${WD_TRIM_LAST:-0}" -gt 0 ] 2>/dev/null && [ $((_tt_now - WD_TRIM_LAST)) -lt 120 ]; then
         return 0
     fi
+    memory_pressure || { WD_TRIM_SINCE=0; return 0; }
     pidof com.tencent.weread.eink >/dev/null 2>&1 || { WD_TRIM_SINCE=0; return 0; }
-    if ! pidof com.veradroid.ime >/dev/null 2>&1 && ! pidof com.veradroid.mini >/dev/null 2>&1; then
+    if ! pidof com.veradroid.ime >/dev/null 2>&1; then
         WD_TRIM_SINCE=0
         return 0
     fi
@@ -578,19 +576,32 @@ turbo_bg_trim_tick() {
         return 0
     fi
     if [ $((_tt_now - WD_TRIM_SINCE)) -ge 30 ]; then
-        adb_sh_t 10 'am send-trim-memory com.veradroid.ime COMPLETE; am send-trim-memory com.veradroid.mini COMPLETE' >/dev/null 2>&1 || true
+        adb_sh_t 10 'am send-trim-memory com.veradroid.ime RUNNING_LOW' >/dev/null 2>&1 || true
         WD_TRIM_LAST=$_tt_now
         WD_TRIM_SINCE=0
-        t "[turbo] trimmed VeraIME & MiniStub memory (COMPLETE)"
+        t "[turbo] trimmed VeraIME (RUNNING_LOW)"
     fi
     return 0
 }
+reading_wifi_tick() {
+    type wifi_ps_tick >/dev/null 2>&1 || return 0
+    # Keep auto mode responsive between chapters without changing saved preferences.
+    if [ "${MODEL_SUB:-}" = pw4 ] && [ "${SINGLE_APP:-}" = com.tencent.weread.eink ] &&
+       [ "${WIFI_PS:-auto}" = auto ] && [ "${SINGLE_APP_AUTOWIFI:-0}" != 1 ] &&
+       [ -f "$W/single_app.started" ]; then
+        if [ -f "$X/ctl/sleep" ] || [ -f "$W/saver_nofreeze" ] || [ -f "$W/idlefz" ]; then
+            type wifi_ps_restore >/dev/null 2>&1 && wifi_ps_restore
+        else
+            WIFI_PS=off wifi_ps_tick
+        fi
+    else
+        wifi_ps_tick
+    fi
+}
+
 watchdog() {
     # PERF: poll every 60s while frozen to cut host wakeups. FIFO cmd.sh still handles UI.
     # MEM: re-apply kernel LMK each tick (lab126 can reset minfree).
-    # 定时补发 lmkd 门槛（下面）只在：小内存、没有内核 LMK（只有 lmkd）、门槛不是原厂（LMK_MINFREE）
-    wd_lmkd=; [ ! -f "${LMK_SYS:-/sys/module/lowmemorykiller/parameters}/minfree" ] && lowmem_ram 2>/dev/null && type lmk_send >/dev/null 2>&1 && lmk_targets >/dev/null 2>&1 && wd_lmkd=1
-    read -r wd_lmk_t _ < /proc/uptime; wd_lmk_t=${wd_lmk_t%%.*}
     wd_conf_mt=
     [ -n "$SYS" ] && [ -f "$SYS/settings.conf" ] && wd_conf_mt=$(stat -c %Y "$SYS/settings.conf" 2>/dev/null || stat -f %m "$SYS/settings.conf" 2>/dev/null)
     wd_tick=0
@@ -600,6 +611,9 @@ watchdog() {
         kill -0 $P 2>/dev/null || { t "system exited"; [ ! -f $W/booted ] && type safety_fail >/dev/null 2>&1 && safety_fail "system exited before boot_completed"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; break; }
         wd_tick=$((wd_tick + 1))
         wd_settings_sync
+        if [ -f "$W/wifi.ps" ] && { [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ]; }; then
+            type wifi_ps_restore >/dev/null 2>&1 && wifi_ps_restore
+        fi
         lmk_kernel_tune 2>/dev/null || true
         if [ $((wd_tick % 3)) -eq 1 ] || [ $sleep_for -ge 60 ]; then
             if [ -f "$W/single_app.started" ] && [ -f "$W/booted" ] && [ "$sleep_for" = 20 ] &&
@@ -641,25 +655,12 @@ watchdog() {
                     T*) t "watchdog: system_server ($ss) stuck in T state while unfrozen, sending SIGCONT"; kill -CONT $(ns_pids 2>/dev/null) 2>/dev/null ;;
                 esac
             fi
-            _wd_ss=
-            IFS= read -r _wd_ss 2>/dev/null < "$W/ss.pid" || :
-            if [ -n "$ss" ] && [ "$ss" != "$_wd_ss" ]; then
-                [ -f $W/ss.pid ] && [ -f $W/booted ] && { t "system_server restarted ($_wd_ss -> $ss): re-tuning lmkd"; ( sleep 20; lmk_tune; i=0; while [ $i -lt 30 ] && [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" != 1 ]; do sleep 5; i=$((i+1)); done; trust_unlock; lmk_restart_steps "$ss" ) </dev/null >>$LOG 2>&1 & }
-                { [ -f $W/booted ] || [ ! -f $W/ss.pid ]; } && echo "$ss" > $W/ss.pid   # a restart seen before booted is retried on the next tick (GitHub #42)
-            fi
-            # 兜底：只有 lmkd、没有内核 LMK 的 512 MB 机型（PW4 等 4.1 内核；有内核 LMK 的机型上面每轮的 lmk_kernel_tune 已经在纠正）
-            # 每 5 分钟把门槛再发一次给 lmkd：AM 在配置变化 / 上面几次都没赶上时写回的原厂档最多活 5 分钟（GitHub #28/#31/#42）。
-            # 只在这里（Android 在用、没冻结、开机完成）做：屏保 / 冻结 / 休眠时看门狗本身就不跑这段，不加任何唤醒。
-            # 解冻后第一轮离上次多半已经超过 5 分钟，这里马上就补一次。
-            if [ -n "$wd_lmkd" ] && [ -f $W/booted ]; then
-                read -r wd_up _ < /proc/uptime; wd_up=${wd_up%%.*}
-                [ $((wd_up - wd_lmk_t)) -ge 300 ] && { wd_lmk_t=$wd_up; ( LMK_QUIET=1 lmk_send ) </dev/null >>$LOG 2>&1 & }
-            fi
+            watch_system_server "$ss"
         fi
         [ -f $W/saver_frozen ] || [ -f $W/frozen ] || { { [ -f $X/home/settings.new ] || [ -f $X/ctl/settings.new ]; } && settings_apply; }
         # Wi-Fi 省电（network.sh）、新装 / 更新的应用排队预编译（compile.sh）、电量记录（energy.sh）
         if [ ! -f $W/saver_frozen ] && [ ! -f $W/frozen ]; then
-            type wifi_ps_tick >/dev/null 2>&1 && wifi_ps_tick
+            reading_wifi_tick
             single_app_autowifi_tick
             type net_watch_tick >/dev/null 2>&1 && net_watch_tick    # Kindle 的网络变了 / 定时：从 Android 里查一次网络（network.sh）
             net_guard_tick

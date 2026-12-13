@@ -99,8 +99,10 @@ heap_fix() {
     fi
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         _prop dalvik.vm.jitmaxsize ${JIT_MAXSIZE:-8m}
-        _prop ro.hwui.texture_cache_size 12
-        _prop ro.hwui.layer_cache_size 8
+        _prop debug.hwui.render_dirty_regions true
+        _prop ro.hwui.texture_cache_size 16
+        _prop ro.hwui.layer_cache_size 10
+        _prop ro.hwui.shape_cache_size 2
     else
         _prop dalvik.vm.jitmaxsize 8m
         _prop ro.hwui.texture_cache_size 24
@@ -162,7 +164,7 @@ single_app_protect() {
     type single_app_active >/dev/null 2>&1 && single_app_active || return 0
     set -- "$SINGLE_APP" "${SINGLE_APP}:seg"
     if [ "$SINGLE_APP" = com.tencent.weread.eink ]; then
-        set -- "$@" com.veradroid.ime surfaceflinger veradroid-input veradroid-epd
+        set -- "$@" com.veradroid.ime com.veradroid.mini surfaceflinger veradroid-input veradroid-epd
     fi
     _sap_pids=$(pidof "$@" 2>/dev/null) || :
     [ -n "$_sap_pids" ] || return 0
@@ -192,6 +194,7 @@ single_app_protect() {
                 "$SINGLE_APP") mini_renice "$_sap_id" -8 ;;
                 "${SINGLE_APP}:seg") ;;
                 com.veradroid.ime) _sap_adj=-300 ;;
+                com.veradroid.mini) _sap_adj=-200; mini_renice "$_sap_id" -3 ;;
                 *) continue ;;
             esac
         fi
@@ -445,9 +448,29 @@ cpu_gov_set() {
         fi
         echo "$want" > "$g" 2>/dev/null || true
     done
+    # A freeze supersedes any boot boost. A stale timer must never undo powersave.
+    rm -f "$W/cpu_gov.boot"
+    if [ "$want" = performance ] && [ "${MODEL_SUB:-}" = pw4 ] && [ -f "$W/cpu_gov.state" ]; then
+        read -r _cg_start _ < /proc/uptime
+        _cg_token="$$-$_cg_start"
+        if echo "$_cg_token" > "$W/cpu_gov.boot"; then
+            (
+                sleep 150
+                [ "$(cat "$W/cpu_gov.boot" 2>/dev/null)" = "$_cg_token" ] || exit 0
+                cpu_gov_restore force
+            ) </dev/null >/dev/null 2>&1 &
+        fi
+    fi
     [ -f $W/cpu_gov.state ] && t "cpu_gov -> $want (was $(cat $W/cpu_gov.state))"
 }
 cpu_gov_restore() {
+    # Startup requests an early restore just after container creation.
+    if [ "${1:-}" != force ] && [ -s "$W/cpu_gov.boot" ] &&
+       [ ! -f "$W/frozen" ] && [ ! -f "$W/saver_frozen" ] &&
+       kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$W/cpu_gov.boot"
     [ -f $W/cpu_gov.state ] || return 0
     prev=$(cat $W/cpu_gov.state)
     for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
@@ -699,7 +722,7 @@ tune_apply() {
     return 0
 }
 tune_restore() {
-    rm -f $W/fl.conf
+    rm -f "$W/cpu_gov.boot" "$W/fl.conf"
     for kv in $TUNE_VM; do
         k=${kv%%:*}
         [ -f $W/vm.$k.state ] || continue
@@ -742,6 +765,12 @@ loopdio_restore() { return 0; }
 # 后端做 posix_fadvise(DONTNEED)，只丢干净、没映射的页，脏页照常写回。PW4 5.18.1 模拟器，微信读书从桌面冷启动（150 秒窗口）：
 # 显示出来 44.5 s -> 13.6 s，读盘 0.80 GB -> 0.13 GB，workingset_refault 20 万 -> 1 万页，整机 CPU（不含微信读书）23.7 % -> 6.9 %。
 # Android 冻着（返回 Kindle / 屏保）时不丢，30 秒才看一次。
+memory_pressure() {
+    # Missing/invalid MemAvailable is not evidence of pressure.
+    awk '/^MemAvailable:/ {low = ($2 ~ /^[0-9]+$/ && $2 < 92160); exit}
+         END {exit !low}' "${LMK_MEMINFO:-/proc/meminfo}"
+}
+
 dedup_start() {
     [ "${CACHE_DEDUP:-1}" = 1 ] && [ -x "$VD/bin/vdloopdio" ] && [ -f "$SYSTEM_IMG" ] || return 0
     # 若内核支持并已对系统盘开启 LOOP_SET_DIRECT_IO，无需轮询 --drop
@@ -759,12 +788,12 @@ dedup_start() {
     (
         while [ -f $W/pid ]; do
             if [ -f $W/frozen ] || [ -f $W/saver_frozen ]; then sleep 30; continue; fi
-            "$VD/bin/vdloopdio" --drop "$SYSTEM_IMG" $bk 2>/dev/null
-            sleep ${CACHE_DEDUP_S:-3}
+            memory_pressure && "$VD/bin/vdloopdio" --drop "$SYSTEM_IMG" $bk 2>/dev/null
+            sleep "${CACHE_DEDUP_S:-30}"
         done
     ) </dev/null >/dev/null 2>&1 &
     echo $! > $W/dedup.pid
-    t "cache dedup: dropping duplicate pages of $SYSTEM_IMG${bk:+ and $bk} every ${CACHE_DEDUP_S:-3}s"
+    t "cache dedup: check every ${CACHE_DEDUP_S:-30}s, drop duplicates below 90 MiB available"
 }
 dedup_stop() {
     p=$(cat $W/dedup.pid 2>/dev/null); rm -f $W/dedup.pid

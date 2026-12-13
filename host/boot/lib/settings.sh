@@ -269,7 +269,11 @@ settings_load() {
     fi
     # Re-apply PW4 timing limits after settings.app; leave custom and HD alone.
     case "${MODEL_SUB:-}:$KFB_SMOOTH" in
-        pw4:1|pw4:2|pw4:4|pw4:5)
+        pw4:5)
+            # Override legacy zero timings after the app profile is sourced.
+            KFB_HOLD=24
+            KFB_SETTLE=18 ;;
+        pw4:1|pw4:2|pw4:4)
             KFB_HOLD=0
             [ "${KFB_SETTLE:-99}" -le 8 ] 2>/dev/null || KFB_SETTLE=8 ;;
     esac
@@ -300,7 +304,8 @@ smooth_apply() {
         *) KFB_SMOOTH=0 ;;
     esac
     case "${MODEL_SUB:-}:$KFB_SMOOTH" in
-        pw4:1|pw4:2|pw4:4|pw4:5) KFB_HOLD=0; KFB_SETTLE=8 ;;
+        pw4:5) KFB_HOLD=24; KFB_SETTLE=18 ;;
+        pw4:1|pw4:2|pw4:4) KFB_HOLD=0; KFB_SETTLE=8 ;;
     esac
 }
 
@@ -434,7 +439,11 @@ settings_apply() {
     # 仅 DNS_MODE 改动时才进容器跑 ndc（避免每次改显示/手势都阻塞命令循环 1–3 秒）
     if [ "$sa_dns_ch" = 1 ] || [ "$DNS_MODE" != "$dns_before" ]; then dns_apply; fi
     # 新键（docs/host-settings.md）：立即生效的部分
-    type wifi_ps_tick >/dev/null 2>&1 && [ ! -f $W/frozen ] && wifi_ps_tick
+    if [ ! -f "$W/frozen" ] && [ ! -f "$W/saver_frozen" ]; then
+        if type reading_wifi_tick >/dev/null 2>&1; then reading_wifi_tick
+        elif type wifi_ps_tick >/dev/null 2>&1; then wifi_ps_tick
+        fi
+    fi
     type time_format_apply >/dev/null 2>&1 && alive $W/pid && time_format_apply
     type tz_sync_live >/dev/null 2>&1 && alive $W/pid && tz_sync_live      # 手动改了时区：马上告诉 Android
     [ "$APP_COMPILE" = off ] && rm -f $W/compile.queue

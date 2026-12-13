@@ -419,7 +419,23 @@ _ab_sleep_ms() { # $1 = milliseconds
     fi
 }
 
-# 单应用直达模式（VeraDroid Mini 默认）：跳过桌面 AOT，直接拉起 $SINGLE_APP 并回收空闲服务/MiniStub 内存。
+# Only reuse successful applications for the same APK, policy and overlay.
+single_app_slim() {
+    _sl_conf=${APPSLIM_CONF:-$VD/boot/appslim.conf}
+    type appslim_apply >/dev/null 2>&1 && grep -q "^$SINGLE_APP " "$_sl_conf" 2>/dev/null || return 0
+    _sl_file="$SYS/data/.vd-appslim-$SINGLE_APP"
+    set -- "$SYS/data/app/$SINGLE_APP"-*/base.apk
+    _sl_key=
+    if [ "$#" = 1 ] && [ -f "$1" ]; then
+        _sl_meta=$(stat -c '%n:%i:%s:%Y:%Z' "$1" "$_sl_conf" 2>/dev/null) &&
+            _sl_key="${ABV:-}:${APP_SLIM:-auto}:$_sl_meta"
+    fi
+    [ -n "$_sl_key" ] && [ "$(cat "$_sl_file" 2>/dev/null)" = "$_sl_key" ] && return 0
+    rm -f "$_sl_file"
+    appslim_apply "$SINGLE_APP" prelaunch || return 0
+    [ -z "$_sl_key" ] || printf '%s\n' "$_sl_key" > "$_sl_file"
+}
+
 single_app_boot() {
     case "${SINGLE_APP:-}" in
         ''|none|default)
@@ -437,9 +453,7 @@ single_app_boot() {
     type single_app_shortcut_sync >/dev/null 2>&1 && single_app_shortcut_sync
     single_app_cache_prune
     weread_xlog_tmpfs
-    if type appslim_apply >/dev/null 2>&1 && grep -q "^$SINGLE_APP " "${APPSLIM_CONF:-$VD/boot/appslim.conf}" 2>/dev/null; then
-        appslim_apply "$SINGLE_APP" prelaunch || true
-    fi
+    single_app_slim || true
     # Batch pre-launch guards (SegmentService, optional audio stop) + pidof/monkey dispatch into 1 adb_sh round-trip.
     _sa_cmd=""
     if [ "$SINGLE_APP" = "com.tencent.weread.eink" ]; then
@@ -479,8 +493,6 @@ single_app_boot() {
     else
         : > "$W/single_app.started" 2>/dev/null || true
     fi
-    type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
-    type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
     # 单应用直达模式没有 VeraHome 的任务栈监听，不会有人发 "fg <包名>"。不补这一次，appprofiles.conf 里的
     # KFB_SMOOTH/KFB_FLASH 永远不会下发（PW4 冷启动实测：settings.app 为空、EPD 日志没有 SET 行）。
     [ -f "$VD/boot/lib/appprof.sh" ] && . "$VD/boot/lib/appprof.sh"
@@ -492,7 +504,33 @@ single_app_boot() {
     return 0
 }
 
-# Pillar 2: Idle Charging-Only speed-profile Hot-Method AOT.
+weread_aot_font() {
+    for _wa_f in "${ROOTFS:-$SYS/rootfs}/system/fonts/DroidSansFallback.ttf" \
+        /mnt/base-us/fonts/AlibabaPuHuiTi-3-55-Regular.ttf /mnt/base-us/fonts/LXGWWenKai-Regular.ttf \
+        /usr/java/lib/fonts/STSongMedium.ttf /usr/java/lib/fonts/*.[to]tf; do
+        [ -f "$_wa_f" ] && [ -r "$_wa_f" ] || continue
+        case "${_wa_f##*/}" in
+            *Fallback*|*AlibabaPuHuiTi*|*WenKai*|*CJK*|*Hei*|*Song*|*Kai*)
+                printf '%s\n' "$_wa_f"; return 0 ;;
+        esac
+    done
+    return 0
+}
+
+weread_aot_notice() {
+    _wa_ascii="Optimizing WeRead... Do NOT touch or unplug Kindle!"
+    if [ -x "$VD/bin/fbink" ]; then
+        if [ -n "$_wa_font" ] &&
+           "$VD/bin/fbink" -q "$@" -m -M -B WHITE -C BLACK -t "regular=$_wa_font,px=36,padding=BOTH" \
+               "正在优化中 - 请勿操作 kindle，请勿拔掉充电器，正在优化中！" >/dev/null 2>&1; then
+            "$VD/bin/fbink" -q -m -B WHITE -C BLACK -t "regular=$_wa_font,px=22" "正在优化中" >/dev/null 2>&1 || true
+            return 0
+        fi
+        "$VD/bin/fbink" -q "$@" -m -M -B WHITE -C BLACK "$_wa_ascii" >/dev/null 2>&1 && return 0
+    fi
+    type epd_send >/dev/null 2>&1 && epd_send BADGE 10000 t boot "WeRead|$_wa_ascii" 2>/dev/null || true
+}
+
 # Checks /sys/class/power_supply/*/status = Charging|Full (fallback lipc isCharging=1).
 is_charging_now() {
     for _ic_s in /sys/class/power_supply/*/status; do
@@ -565,21 +603,12 @@ weread_profile_aot_tick() {
         [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/installing" ] && exit 0
         is_charging_now || exit 0
         : > "$W/weread.profile.aot.done" 2>/dev/null || true
-        _wa_msg_cn="正在优化中 - 请勿操作 kindle，请勿拔掉充电器，正在优化中！"
-        if [ -x "$VD/bin/fbink" ]; then
-            "$VD/bin/fbink" -q -c -m -M -B WHITE -C BLACK "$_wa_msg_cn" >/dev/null 2>&1 || true
-        fi
-        if type epd_send >/dev/null 2>&1; then
-            epd_send BADGE 10000 t boot "正在优化中|$_wa_msg_cn" 2>/dev/null || true
-        fi
-        # Heartbeat keeps the full-screen notice visible while compiling
+        _wa_font=$(weread_aot_font)
+        weread_aot_notice -c
         ( while [ -f "$W/aot.pid" ] && is_charging_now; do
               sleep 8
               [ -f "$W/aot.pid" ] || break
-              if [ -x "$VD/bin/fbink" ]; then
-                  "$VD/bin/fbink" -q -m -M -B WHITE -C BLACK "$_wa_msg_cn" >/dev/null 2>&1 || true
-              fi
-              type epd_send >/dev/null 2>&1 && epd_send BADGE 9000 t boot "正在优化中|$_wa_msg_cn" 2>/dev/null || true
+              weread_aot_notice
           done ) </dev/null >/dev/null 2>&1 &
         _wa_hb_pid=$!
         _wa_t0=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
@@ -702,7 +731,7 @@ after_boot() {
             [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
         fi
         el=$(( $(cut -d. -f1 /proc/uptime) - t0 ))
-        [ $el -ge 1800 ] && { type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "after_boot: boot not completed after ${el}s"; return 0; }
+        [ $el -ge 1800 ] && { type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true; t "after_boot: boot not completed after ${el}s"; return 0; }
         if [ $el -ge 300 ]; then w=10; n=6
         elif [ $el -ge 60 ]; then w=2; n=15
         else w=1; n=30; fi
@@ -717,6 +746,12 @@ after_boot() {
     boot_data_check
     type media_rw >/dev/null 2>&1 && media_rw       # 书 / 媒体目录（VeraDroid-Media）的可写层（media.sh；bind 风格，和 pw6 / k49 一样）
     type media_verify >/dev/null 2>&1 && media_verify   # VeraDroid-Media 各目录的文件个数没少（media.sh）
+    # Establish this session's PID before enabling restart detection.
+    _ab_ss=$(pidof system_server 2>/dev/null) || _ab_ss=
+    echo "${_ab_ss%% *}" > "$W/ss.pid"
+    if [ -n "$_ab_ss" ]; then
+        ( lmk_tune ) </dev/null >>"$LOG" 2>&1 &
+    fi
     cut -d. -f1 /proc/uptime > $W/booted     # compile.sh：开机完成一分钟后才开始后台预编译（看门狗）
     type safety_ok >/dev/null 2>&1 && safety_ok
     type safety_backup_auto >/dev/null 2>&1 && safety_backup_auto
@@ -761,7 +796,6 @@ after_boot() {
     fi
     slim_after_boot
     unknown_sources_allow
-    ( lmk_tune ) </dev/null >>"$LOG" 2>&1 &
     proc_limit_apply  # 机型文件的 PROC_LIMIT（memory.sh）：同样不持久
     trust_unlock      # 剪贴板可读（见 trust_unlock）
     for _md in "$SYS/data/media" "$SYS/data/media/0"; do
@@ -997,6 +1031,9 @@ RDME
     # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
     dns_apply
     single_app_boot || true
+    type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true
+    type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
+    type reading_wifi_tick >/dev/null 2>&1 && reading_wifi_tick || true
     # Guarantee ADAPTIVE + HOLD + NOBLACK are pushed to veradroid-epd on every boot
     if type epd_send >/dev/null 2>&1; then
         epd_send ADAPTIVE "${KFB_ADAPTIVE:-0}" 2>/dev/null || true
@@ -1004,8 +1041,6 @@ RDME
         type epd_send_scroll >/dev/null 2>&1 && epd_send_scroll || true
         epd_send NOBLACK 2>/dev/null || true
     fi
-    type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
-    type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
     # One worker, tied to this container. Keep package changes off the launch path.
     (
         sleep 12
