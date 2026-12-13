@@ -1,14 +1,29 @@
-# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v5.1)
+# VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v6.2-hardened)
 
 [![Release](https://img.shields.io/github/v/release/shisandudetaipingyang/veradroid-mini-kpw4)](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases)
 [![Tests](https://img.shields.io/badge/tests-59%2B70%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-blue.svg)](LICENSE)
 
-本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层（v5.1），聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
+本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层，聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
 
 > 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，**v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)，**v5.0 原生预渲染页缓存架构** 与 **v5.1 Instant-Page-Resume 首屏快照** 详见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md)。
 
 ![VeraDroid Mini KPW4 技术路线图](docs/architecture-roadmap.jpg)
+
+---
+
+## v6.2-hardened：PW4 阅读体验与稳定性更新
+
+适用机型：Kindle Paperwhite 4（KPW4）。下载前请先阅读[安装与校验](#快速安装与验证)中的校验提醒。
+
+- **启动与回到 Kindle**：提前提升启动性能，单应用模式走快速启动路径，启动画面与后台工作并行。推迟非必要的清理与动画配置；清理失效快捷方式，提前关闭 Wi‑Fi 省电，缓存应用清理结果，并仅在输入法内存占用达到阈值时清理，缩短退出后回到 Kindle 的路径。
+- **书架与打开书籍**：调整封面抖动、对比度与图形缓存。打开书籍时启用约 1 秒的短时提速，调整文件预读、ART 堆与字形缓存，并提高微信读书「想法」相关进程的调度优先级。
+- **正文与墨水屏刷新**：加入沉浸式全屏，为书架、开书和正文分别调校显示。调整脏区处理顺序、合并连续 DU4 刷新，并优化 NEON 蓝噪声抖动与屏幕局部写入；端到端刷新仍受墨水屏波形限制。
+- **低内存与卡顿**：依据 KPW4 真机日志重新分配单核调度优先级，调整混合交换、写回与预读，并为部分路径启用快速 I/O。降低 VeraIME 被回收的概率，清理或隔离部分诊断缓存，减少后台磁盘访问，并调整 TCP 参数。
+- **充电时优化**：满足条件时，在充电期间自动执行微信读书的 `speed-profile` 预编译，不依赖普通应用编译开关。修复全屏「正在优化中」提示提前消失的问题，并改善中文字体显示。
+- **宿主与防变砖**：升级 Rust 守护进程 `veradroidd v0.4.0`，加强 EPDC 与内核相关路径。USB 存储释放加入快速路径、占用重查及 `losetup` 修复；看门狗改用 shell 内建读取，减少巡检启动的外部进程。
+
+**验证范围**：[首版 Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases/tag/v6.2-hardened) 记录发布检查 16/16、防变砖检查 63/63、Rust 测试 5/5、AOSP 补丁检查 5/5。这些是首版记录，不代表重传包已重新跑完全部测试。重传包中抽查的 7 个宿主脚本与 `c5f954e` 一致，未对该包做真机安装验证。见[首版之后的提交对照](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/compare/cf6ba1e...c5f954e)。v5.0 原生页缓存与 v5.1 首屏快照仍是参考实现，不算作本版实装功能。
 
 ---
 
@@ -86,21 +101,27 @@
 
 ## 快速安装与验证
 
-1. 从 [Releases](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases) 下载 `veradroid-mini-v4-kpw4-overlay.tar.gz` 与 `SHA256SUMS`，核对哈希：
+> **v6.2-hardened 暂缓安装：** 重新下载核验时，安装包与随附的 `SHA256SUMS.v6.2` 不匹配。待校验文件同步后，请重新下载两份文件；校验未通过时，不要解压或安装。
+
+1. 从 [v6.2-hardened Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases/tag/v6.2-hardened) 下载 `veradroid-mini-v6.2-kpw4-overlay.tar.gz` 与 `SHA256SUMS.v6.2`，放在同一目录。运行以下命令，确认 **该安装包显示 `OK`** 后再继续：
    ```sh
-   sha256sum -c SHA256SUMS --ignore-missing
+   sha256sum --strict -c SHA256SUMS.v6.2
    ```
-2. 解压并运行自动备份安装器（将 `<KINDLE_MOUNT>` 替换为挂载点，如 `/run/media/<user>/Kindle`）：
+2. 解压并运行带备份的安装器。外层下载文件名含 `v6.2`，包内目录仍叫 `veradroid-mini-v4-kpw4-overlay`。把示例挂载点替换为实际路径：
    ```sh
-   tar -xzf veradroid-mini-v4-kpw4-overlay.tar.gz
-   sh veradroid-mini-v4-kpw4-overlay/install-overlay.sh <KINDLE_MOUNT>/veradroid-mini
+   KINDLE_MOUNT="/run/media/你的用户名/Kindle"
+   tar -xzf veradroid-mini-v6.2-kpw4-overlay.tar.gz
+   sh veradroid-mini-v4-kpw4-overlay/install-overlay.sh "$KINDLE_MOUNT/veradroid-mini"
    sync
    ```
-3. 安全弹出 Kindle，点击书库里的 **「VeraDroid Mini」** 即可生效（如遇异常可用 `vdctl rollback` 一键回退）。
-4. 离线回归单测（59/59 通过）：
-   ```sh
-   sh tests/test-mini-antibrick.sh
-   ```
+3. 安全弹出 Kindle，点击书库里的 **「VeraDroid Mini」**；如需回退，可运行 `vdctl rollback`。
+4. 若使用旧版，请从对应的 [Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases) 下载该版本的安装包和校验文件，不要混用 v6.2 的校验文件。
+
+离线防变砖回归入口（本次 README 更新未运行测试）：
+
+```sh
+sh tests/test-mini-antibrick.sh
+```
 
 ---
 
