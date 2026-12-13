@@ -33,7 +33,6 @@ done
 FILES="bin/vdsqueeze:0755
 bin/veradroid-epd:0755
 bin/veradroid-input:0755
-bin/veradroidd:0755
 bin/libvdshim.so:0644
 bin/vdctl:0755
 bin/vdlifeline:0755
@@ -80,6 +79,14 @@ trap 'cleanup_stage; exit 130' 1 2 15
 # ---------------------------------------------------------------------------
 # 1. verify the payload before touching the target
 # ---------------------------------------------------------------------------
+if [ -f "$HERE/bin/veradroidd" ]; then
+    FILES="$FILES
+bin/veradroidd:0755"
+    [ -s "$HERE/SHA256SUMS" ] || die "missing SHA256SUMS for veradroidd"
+    command -v sha256sum >/dev/null 2>&1 || die "sha256sum required for veradroidd"
+    grep -Eq '^[[:xdigit:]]{64} [ *]bin/veradroidd$' "$HERE/SHA256SUMS" ||
+        die "missing checksum for bin/veradroidd"
+fi
 for _item in $FILES; do
     _rel=${_item%%:*}
     [ -s "$HERE/$_rel" ] || die "payload missing or empty: $_rel"

@@ -38,7 +38,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
 
 --- a/frameworks/base/graphics/java/android/graphics/drawable/RippleDrawable.java
 +++ b/frameworks/base/graphics/java/android/graphics/drawable/RippleDrawable.java
-@@ -520,6 +520,9 @@ public class RippleDrawable extends LayerDrawable {
+@@ -520,4 +520,7 @@ public class RippleDrawable extends LayerDrawable {
      private void setRippleActive(boolean active) {
 +        if (android.os.VdaEinkOpt.sClickOptEnabled) {
 +            return;
@@ -46,7 +46,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
          if (mRippleActive != active) {
              mRippleActive = active;
              if (active) {
-@@ -668,6 +671,10 @@ public class RippleDrawable extends LayerDrawable {
+@@ -668,4 +671,8 @@ public class RippleDrawable extends LayerDrawable {
      @Override
      public void draw(@NonNull Canvas canvas) {
 +        if (android.os.VdaEinkOpt.sClickOptEnabled) {
@@ -58,7 +58,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
 
 --- a/frameworks/base/core/java/android/view/View.java
 +++ b/frameworks/base/core/java/android/view/View.java
-@@ -5610,6 +5610,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+@@ -5610,4 +5610,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
      public boolean performClick() {
 +        if (android.os.VdaEinkOpt.sProbeEnabled) {
 +            android.os.VdaEinkOpt.nativeRecordT1Click();
@@ -66,7 +66,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
          final boolean result;
          final ListenerInfo li = mListenerInfo;
          if (li != null && li.mOnClickListener != null) {
-@@ -12980,6 +12983,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+@@ -12980,4 +12983,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
                  case MotionEvent.ACTION_UP:
                      boolean prepressed = (mPrivateFlags & PFLAG_PREPRESSED) != 0;
                      if ((mPrivateFlags & PFLAG_PRESSED) != 0 || prepressed) {
@@ -81,7 +81,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
 +                            break;
 +                        }
                          boolean focusTaken = false;
-@@ -13040,6 +13053,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+@@ -13040,4 +13053,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
                  case MotionEvent.ACTION_DOWN:
                      mHasPerformedLongPress = false;
 +                    if (android.os.VdaEinkOpt.sClickOptEnabled) {
@@ -90,7 +90,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
 +                    }
                      setPressed(true, x, y);
                      break;
-@@ -20810,6 +20827,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+@@ -20810,4 +20827,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
      public void playSoundEffect(int soundConstant) {
 +        if (android.os.VdaEinkOpt.sClickOptEnabled) {
 +            return;
@@ -98,7 +98,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
          if (!isSoundEffectsEnabled()) {
              return;
          }
-@@ -20850,6 +20870,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+@@ -20850,4 +20870,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
      public boolean performHapticFeedback(int feedbackConstant, int flags) {
 +        if (android.os.VdaEinkOpt.sClickOptEnabled) {
 +            return false;
@@ -109,7 +109,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
 
 --- a/frameworks/base/services/core/java/com/android/server/wm/DimLayer.java
 +++ b/frameworks/base/services/core/java/com/android/server/wm/DimLayer.java
-@@ -188,6 +188,10 @@ public class DimLayer {
+@@ -188,3 +188,7 @@ public class DimLayer {
      void show(int layer, float alpha, long duration) {
 +        if (android.os.VdaEinkOpt.sClickOptEnabled) {
 +            hide();
@@ -120,7 +120,7 @@ Eliminates the ACTION_DOWN -> Ripple/Pressed LUT collision chain on single-core
 
 --- a/frameworks/base/core/java/android/view/animation/Animation.java
 +++ b/frameworks/base/core/java/android/view/animation/Animation.java
-@@ -880,6 +880,12 @@ public abstract class Animation implements Cloneable {
+@@ -880,4 +880,12 @@ public abstract class Animation implements Cloneable {
      public boolean getTransformation(long currentTime, Transformation outTransformation) {
 +        if (android.os.VdaEinkOpt.sZeroAnimEnabled) {
 +            applyTransformation(1.0f, outTransformation);

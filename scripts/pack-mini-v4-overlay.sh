@@ -180,7 +180,9 @@ sh -n "$ROOT/install-overlay.sh" || die "sh -n failed: staged install-overlay.sh
 # Inner manifest, relative to the overlay root; install-overlay.sh verifies it.
 (
     cd "$ROOT" || exit 1
-    sha256sum \
+    set --
+    if [ -f bin/veradroidd ]; then set -- bin/veradroidd; fi
+    sha256sum "$@" \
         bin/vdsqueeze \
         bin/veradroid-epd \
         bin/veradroid-input \
@@ -247,6 +249,7 @@ SUMS_TMP=$SUMS.tmp.$$
             host-stage/host/boot/mini-config.conf \
             install-overlay.sh \
             pack-mini-v4-overlay.sh
+        if [ -f "$ROOT/bin/veradroidd" ]; then sha256sum v4-stage/veradroidd; fi
         [ -f flip-stress.sh ] && sha256sum flip-stress.sh
     } | sort -k 2 > "$SUMS_TMP"
 ) || { rm -f "$SUMS_TMP"; die "cannot generate $SUMS"; }

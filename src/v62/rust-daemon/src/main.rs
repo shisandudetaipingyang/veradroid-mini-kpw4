@@ -50,7 +50,7 @@ impl HostNet {
                 continue;
             }
             if let Some((k, v)) = line.split_once('=') {
-                let val = v.trim().trim_matches('"').trim_matches('\'');
+                let val = v.trim().trim_matches('"').trim_matches('\'').trim();
                 match k.trim() {
                     "addr" | "ip" => ip = val.to_string(),
                     "gw" | "gateway" => gw = val.to_string(),
@@ -207,7 +207,9 @@ fn cmd_probe_t0_t4(ring_path: &str) -> i32 {
 
 fn check_net_inproc(hostnet_path: &str, iface: &str) -> Result<(HostNet, String), i32> {
     let text = fs::read_to_string(hostnet_path).map_err(|_| 1)?;
-    let hn = HostNet::parse(&text).ok_or(1)?;
+    let hn = HostNet::parse(&text)
+        .filter(|net| !net.gw.is_empty() && !net.dns.is_empty())
+        .ok_or(1)?;
     let oper_path = format!("/sys/class/net/{}/operstate", iface);
     let state = fs::read_to_string(&oper_path)
         .unwrap_or_else(|_| "unknown".to_string())
@@ -287,25 +289,24 @@ fn cmd_usb_release(proc_root: &str, dry_run: bool) -> i32 {
         }
     }
 
-    let mut killed = 0u32;
+    let mut signaled = std::collections::HashSet::new();
     for (pid, exe) in &targets {
         if dry_run {
             println!("holder_pid={} dry_run=1 exe={}", pid, exe);
-        } else {
-            let _ = send_signal(*pid, SIGTERM);
-            killed += 1;
+        } else if send_signal(*pid, SIGTERM) {
+            signaled.insert(*pid);
             println!("holder_pid={} action=sigterm exe={}", pid, exe);
         }
     }
     if !dry_run && !targets.is_empty() {
         thread::sleep(Duration::from_millis(200));
         for (pid, _) in &targets {
-            if Path::new(proc_root).join(pid.to_string()).exists() {
-                let _ = send_signal(*pid, SIGKILL);
+            if Path::new(proc_root).join(pid.to_string()).exists() && send_signal(*pid, SIGKILL) {
+                signaled.insert(*pid);
             }
         }
     }
-    println!("usb_holders={} killed={}", targets.len(), killed);
+    println!("usb_holders={} killed={}", targets.len(), signaled.len());
     0
 }
 
@@ -343,6 +344,8 @@ fn cmd_daemon(interval_ms: u64, max_ticks: u64, sup_cmd: &[String]) -> i32 {
             if needs_spawn && now_ms >= budget.cooldown_until_ms {
                 if let Ok(c) = Command::new(&sup_cmd[0]).args(&sup_cmd[1..]).spawn() {
                     child = Some(c);
+                } else {
+                    budget.record_crash(now_ms);
                 }
             }
         }

@@ -7,7 +7,7 @@ drops non-essential telemetry services, broadcasts, and wakeup alarms.
 
 --- a/frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java
 +++ b/frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java
-@@ -20180,6 +20180,15 @@ public final class ActivityManagerService extends ActivityManagerNative
+@@ -20180,3 +20180,13 @@ public final class ActivityManagerService extends ActivityManagerNative
      private final int computeOomAdjLocked(ProcessRecord app, int cachedAdj, ProcessRecord TOP_APP,
              boolean doingAll, long now) {
 +        if (app != null && app.processName != null) {
@@ -24,7 +24,7 @@ drops non-essential telemetry services, broadcasts, and wakeup alarms.
 
 --- a/frameworks/base/services/core/java/com/android/server/am/ActiveServices.java
 +++ b/frameworks/base/services/core/java/com/android/server/am/ActiveServices.java
-@@ -340,6 +340,14 @@ public final class ActiveServices {
+@@ -340,3 +340,10 @@ public final class ActiveServices {
      ComponentName startServiceLocked(IApplicationThread caller, Intent service, String resolvedType,
              int callingPid, int callingUid, String callingPackage, final int userId) {
 +        if (service != null && service.getComponent() != null) {
@@ -38,7 +38,7 @@ drops non-essential telemetry services, broadcasts, and wakeup alarms.
 
 --- a/frameworks/base/services/core/java/com/android/server/AlarmManagerService.java
 +++ b/frameworks/base/services/core/java/com/android/server/AlarmManagerService.java
-@@ -1220,6 +1220,12 @@ class AlarmManagerService extends SystemService {
+@@ -1220,6 +1220,9 @@ class AlarmManagerService extends SystemService {
      void setImpl(int type, long triggerAtTime, long windowLength, long interval,
              PendingIntent operation, IAlarmListener directReceiver, String listenerTag,
              int flags, WorkSource workSource, AlarmManager.AlarmClockInfo alarmClock,

@@ -96,6 +96,7 @@ struct VdaBridgeCtx {
     const uint16_t         *canvas_rgb565[2];
     uint8_t                *shadow_y8;
     uint32_t                row_hash[VDA_PANEL_HEIGHT][4];
+    uint32_t                staged_hash[VDA_PANEL_HEIGHT][4];
     uint8_t                *fb0_wc;           /* Write-Combining /dev/fb0 (WRITE-ONLY!) */
     int                     fb0_fd;
     uint32_t                fb_stride;        /* Real finfo.line_length (defaults to 1072) */
@@ -225,7 +226,7 @@ static void *vda_wait_thread_fn(void *arg) {
         int rc = ioctl(ctx->fb0_fd, VDA_MXCFB_WAIT_FOR_UPDATE_COMPLETE, &md);
         uint64_t t4 = vda_now_ns();
 
-        if (ctx->ring) {
+        if (rc == 0 && ctx->ring) {
             atomic_store_explicit(&ctx->ring->probe.t4_done_ns, t4, memory_order_relaxed);
         }
         if (rc == 0 && t4 > t3) {
@@ -265,9 +266,11 @@ int vda_bridge_init(struct VdaBridgeCtx *ctx, struct VdaEpdcRingPage *ring,
         if (ioctl(fb0_fd, FBIOGET_FSCREENINFO, &finfo) == 0 && finfo.line_length >= VDA_PANEL_WIDTH) {
             ctx->fb_stride = finfo.line_length;
         }
-        if (ioctl(fb0_fd, FBIOGET_VSCREENINFO, &vinfo) == 0 && vinfo.bits_per_pixel > 0) {
-            ctx->fb_bpp = vinfo.bits_per_pixel;
-        }
+        if (ioctl(fb0_fd, FBIOGET_VSCREENINFO, &vinfo) < 0)
+            return -errno;
+        ctx->fb_bpp = vinfo.bits_per_pixel;
+        /* The WC writer emits exactly one grayscale byte per pixel. */
+        if (ctx->fb_bpp != 8u) return -ENOTSUP;
     }
 
     ctx->ema.ema_du_us   = 177000u;
@@ -281,9 +284,15 @@ int vda_bridge_init(struct VdaBridgeCtx *ctx, struct VdaEpdcRingPage *ring,
     if (!dry_run && fb0_fd >= 0) {
         pthread_mutex_init(&ctx->wait_mu, NULL);
         pthread_cond_init(&ctx->wait_cv, NULL);
-        if (pthread_create(&ctx->wait_tid, NULL, vda_wait_thread_fn, ctx) == 0) {
-            ctx->wait_thread_started = 1;
+        int rc = pthread_create(&ctx->wait_tid, NULL, vda_wait_thread_fn, ctx);
+        if (rc != 0) {
+            pthread_cond_destroy(&ctx->wait_cv);
+            pthread_mutex_destroy(&ctx->wait_mu);
+            free(ctx->shadow_y8);
+            ctx->shadow_y8 = NULL;
+            return -rc;
         }
+        ctx->wait_thread_started = 1;
     }
 
     if (ring) {
@@ -323,7 +332,7 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
     if (!src || !in_box->valid) return;
 
     for (y = in_box->y0; y < in_box->y1; ++y) {
-        uint32_t new_hash[4];
+        uint32_t *new_hash = ctx->staged_hash[y];
         const uint16_t *src_row = src + (y * VDA_PANEL_WIDTH);
 
         vda_neon_rgb565_to_y8_hash_row(src_row, row_tmp, VDA_PANEL_WIDTH, new_hash);
@@ -342,10 +351,6 @@ void vda_bridge_diff_and_push_wc(struct VdaBridgeCtx *ctx, uint32_t buf_idx,
         }
 
         memcpy(ctx->shadow_y8 + (y * VDA_PANEL_WIDTH), row_tmp, VDA_PANEL_WIDTH);
-        ctx->row_hash[y][0] = new_hash[0];
-        ctx->row_hash[y][1] = new_hash[1];
-        ctx->row_hash[y][2] = new_hash[2];
-        ctx->row_hash[y][3] = new_hash[3];
 
         /* Write to WC /dev/fb0 respecting real finfo.line_length stride (NEVER read fb0_wc!) */
         if (ctx->fb0_wc) {
@@ -402,7 +407,8 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
     if (!ctx->ring) return 0;
 
     if (atomic_load_explicit(&ctx->ring->suspended, memory_order_acquire)) {
-        atomic_store_explicit(&ctx->ring->suspended_ack, 1u, memory_order_release);
+        uint32_t drained = atomic_load_explicit(&ctx->in_flight, memory_order_acquire) == 0u;
+        atomic_store_explicit(&ctx->ring->suspended_ack, drained, memory_order_release);
         return 0;
     }
     atomic_store_explicit(&ctx->ring->suspended_ack, 0u, memory_order_release);
@@ -463,9 +469,14 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
                 atomic_store_explicit(&ctx->ring->telemetry.ema_du4_us, ctx->ema.ema_du4_us, memory_order_relaxed);
                 atomic_store_explicit(&ctx->ring->telemetry.ema_gc16_us, ctx->ema.ema_gc16_us, memory_order_relaxed);
             } else if (!ctx->dry_run && ctx->fb0_fd >= 0) {
-                (void)vda_submit_real_mxcfb(ctx, &actual_dirty, wf, marker, t3);
+                if (vda_submit_real_mxcfb(ctx, &actual_dirty, wf, marker, t3) != 0) {
+                    atomic_store_explicit(&ctx->ring->epdc_busy_until_ns, 0u, memory_order_release);
+                    return 0; /* Keep pending damage and committed hashes for retry. */
+                }
             }
 
+            memcpy(&ctx->row_hash[actual_dirty.y0], &ctx->staged_hash[actual_dirty.y0],
+                   (actual_dirty.y1 - actual_dirty.y0) * sizeof(ctx->row_hash[0]));
             atomic_fetch_add_explicit(&ctx->ring->telemetry.frames_pushed, 1u, memory_order_relaxed);
 
             if (wf == VDA_WF_DU4 &&
@@ -490,7 +501,8 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
                 atomic_store_explicit(&ctx->in_flight, 0u, memory_order_release);
                 vda_ema_update(&ctx->ema, VDA_WF_GL16, meas_us);
             } else if (!ctx->dry_run && ctx->fb0_fd >= 0) {
-                (void)vda_submit_real_mxcfb(ctx, &ctx->refine_bbox, VDA_WF_GL16, marker, cur);
+                if (vda_submit_real_mxcfb(ctx, &ctx->refine_bbox, VDA_WF_GL16, marker, cur) != 0)
+                    return 0;
             }
             atomic_fetch_add_explicit(&ctx->ring->telemetry.refine_pushed, 1u, memory_order_relaxed);
             ctx->refine_pending = 0;

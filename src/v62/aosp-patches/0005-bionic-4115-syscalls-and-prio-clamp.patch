@@ -10,7 +10,7 @@ Internalizes minimal 4.1.15-lab126 kernel compatibility directly in Bionic
 
 --- a/bionic/libc/bionic/madvise.cpp
 +++ b/bionic/libc/bionic/madvise.cpp
-@@ -18,6 +18,12 @@
+@@ -18,7 +18,15 @@
  #include <sys/mman.h>
 +#include <errno.h>
 +
@@ -29,7 +29,7 @@ Internalizes minimal 4.1.15-lab126 kernel compatibility directly in Bionic
 
 --- a/bionic/libc/bionic/prctl.cpp
 +++ b/bionic/libc/bionic/prctl.cpp
-@@ -1,6 +1,14 @@
+@@ -1,1 +1,12 @@
  #include <sys/prctl.h>
 +#include <stdarg.h>
 +#ifndef PR_SET_VMA
@@ -45,7 +45,7 @@ Internalizes minimal 4.1.15-lab126 kernel compatibility directly in Bionic
 
 --- a/bionic/libc/bionic/setpriority.cpp
 +++ b/bionic/libc/bionic/setpriority.cpp
-@@ -18,6 +18,11 @@
+@@ -18,7 +18,11 @@
  #include <sys/resource.h>
  
  extern "C" int __setpriority(int which, id_t who, int prio);

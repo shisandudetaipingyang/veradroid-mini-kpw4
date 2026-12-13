@@ -64,6 +64,20 @@ _usbrel_ancestors() {
 }
 
 # 1. 清理所有仍占用 /mnt/base-us 或 /mnt/us 的 VeraDroid 残留进程
+_usbrel_count_holders() {
+    [ -d "$USBREL_PROC" ] && [ -r "$USBREL_PROC" ] && [ -x "$USBREL_PROC" ] || return 1
+    _kh_count=0
+    for _kh_d in "$USBREL_PROC"/[0-9]*; do
+        [ -d "$_kh_d" ] || continue
+        _kh_cmd=$(tr '\000' ' ' < "$_kh_d/cmdline" 2>/dev/null || true)
+        [ -n "$_kh_cmd" ] || continue
+        usbrelease_is_vd_cmd "$_kh_cmd" || continue
+        usbrelease_holds_us "$_kh_d" || continue
+        _kh_count=$((_kh_count + 1))
+    done
+    echo "$_kh_count"
+}
+
 usbrelease_kill_holders() {
     _kh_anc=$(_usbrel_ancestors)
     _kh_killed=0
@@ -116,7 +130,7 @@ usbrelease_detach_loops() {
 
 _usbrel_volumd_up() {
     if command -v status >/dev/null 2>&1; then
-        status volumd 2>/dev/null | grep -q 'start/running' && return 0
+        status volumd 2>/dev/null | grep -Eq '^volumd[[:space:]]+start/running([,[:space:]]|$)' && return 0
     fi
     pgrep -x volumd >/dev/null 2>&1 && return 0
     return 1
@@ -131,12 +145,12 @@ _usbrel_volumd_start() {
 
 # 3. 确认 Kindle 的 volumd（USB 导出守护进程）处于运行态，若停则自愈拉起
 usbrelease_ensure_volumd() {
-    if "$USBREL_VOLUMD_CHECK"; then
+    if "$USBREL_VOLUMD_CHECK" >/dev/null 2>&1; then
         echo "running"
         return 0
     fi
     _usbrel_log "volumd_stopped: restarting"
-    if "$USBREL_VOLUMD_START"; then
+    if "$USBREL_VOLUMD_START" >/dev/null 2>&1 && "$USBREL_VOLUMD_CHECK" >/dev/null 2>&1; then
         echo "restarted"
         return 0
     fi
@@ -150,16 +164,18 @@ usbrelease_guard() {
     _ug_killed=$(usbrelease_kill_holders)
     sync 2>/dev/null || true
     _ug_loops=$(usbrelease_detach_loops)
-    _ug_vol=$(usbrelease_ensure_volumd || echo "failed")
+    _ug_vol=$(usbrelease_ensure_volumd) || _ug_vol=failed
+    _ug_rem_holders=$(_usbrel_count_holders) || _ug_rem_holders=unknown
 
     # 后置计数
     _ug_rem_loops=$("$USBREL_LOSETUP" -a 2>/dev/null | grep -c 'veradroid' || true)
     _ug_ready=1
     [ "${_ug_rem_loops:-0}" -gt 0 ] && _ug_ready=0
-    [ "$_ug_vol" = "failed" ] && _ug_ready=0
+    [ "$_ug_rem_holders" = 0 ] || _ug_ready=0
+    case "$_ug_vol" in running|restarted) ;; *) _ug_ready=0 ;; esac
 
-    _usbrel_log "usb_ready=$_ug_ready killed=$_ug_killed loops_detached=$_ug_loops rem_loops=${_ug_rem_loops:-0} volumd=$_ug_vol"
-    printf 'usb_ready=%s killed=%s loops_detached=%s rem_loops=%s volumd=%s\n' \
-        "$_ug_ready" "$_ug_killed" "$_ug_loops" "${_ug_rem_loops:-0}" "$_ug_vol"
+    _usbrel_log "usb_ready=$_ug_ready killed=$_ug_killed loops_detached=$_ug_loops rem_loops=${_ug_rem_loops:-0} volumd=$_ug_vol rem_holders=$_ug_rem_holders"
+    printf 'usb_ready=%s killed=%s loops_detached=%s rem_loops=%s volumd=%s rem_holders=%s\n' \
+        "$_ug_ready" "$_ug_killed" "$_ug_loops" "${_ug_rem_loops:-0}" "$_ug_vol" "$_ug_rem_holders"
     [ "$_ug_ready" = 1 ]
 }

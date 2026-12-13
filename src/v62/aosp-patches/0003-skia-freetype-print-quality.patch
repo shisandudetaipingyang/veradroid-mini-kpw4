@@ -10,7 +10,7 @@ Enhances 300 PPI Carta print quality at the drawing primitive level:
 
 --- a/external/skia/src/ports/SkFontHost_FreeType.cpp
 +++ b/external/skia/src/ports/SkFontHost_FreeType.cpp
-@@ -1120,6 +1120,16 @@ void SkScalerContext_FreeType::generateImage(const SkGlyph& glyph) {
+@@ -1120,3 +1120,11 @@ void SkScalerContext_FreeType::generateImage(const SkGlyph& glyph) {
      FT_Outline* outline = &fFace->glyph->outline;
 +    /* VeraDroid-Mini-KPW4 v6.2: micro-embolden non-bold body text [18px..40px] */
 +    const SkScalar text_px = fRec.fTextSize;
@@ -25,7 +25,7 @@ Enhances 300 PPI Carta print quality at the drawing primitive level:
 
 --- a/external/skia/include/core/SkGraphics.h
 +++ b/external/skia/include/core/SkGraphics.h
-@@ -22,6 +22,9 @@
+@@ -22,0 +22,6 @@
 +#ifndef SK_DEFAULT_FONT_CACHE_LIMIT
 +#define SK_DEFAULT_FONT_CACHE_LIMIT (8 * 1024 * 1024)
 +#endif
@@ -35,7 +35,7 @@ Enhances 300 PPI Carta print quality at the drawing primitive level:
 
 --- a/frameworks/base/core/jni/android/graphics/SkiaCanvas.cpp
 +++ b/frameworks/base/core/jni/android/graphics/SkiaCanvas.cpp
-@@ -420,6 +420,13 @@ void SkiaCanvas::drawBitmap(const SkBitmap& bitmap, float srcLeft, float srcTop,
+@@ -420,6 +420,12 @@ void SkiaCanvas::drawBitmap(const SkBitmap& bitmap, float srcLeft, float srcTop,
          float dstLeft, float dstTop, float dstRight, float dstBottom,
          const SkPaint* paint) {
 +    const float dstW = dstRight - dstLeft;

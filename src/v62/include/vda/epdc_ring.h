@@ -131,6 +131,19 @@ struct VdaEpdcRingPage {
     struct VdaRingSlot slots[VDA_RING_CAPACITY];
 };
 VDA_STATIC_ASSERT(sizeof(struct VdaEpdcRingPage) == 4096, "VdaEpdcRingPage must be 4096 bytes");
+/* Fixed byte offsets read by veradroidd. */
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, cache_active_slots) == 44, "cache_active_slots offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, probe.t0_up_ns) == 192, "probe.t0_up_ns offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, probe.t1_click_ns) == 200, "probe.t1_click_ns offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, probe.t2_sf_ns) == 208, "probe.t2_sf_ns offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, probe.t3_ioctl_ns) == 216, "probe.t3_ioctl_ns offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, probe.t4_done_ns) == 224, "probe.t4_done_ns offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, probe.last_waveform) == 236, "probe.last_waveform offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, telemetry.ema_du_us) == 256, "telemetry.ema_du_us offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, telemetry.ema_du4_us) == 260, "telemetry.ema_du4_us offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, telemetry.ema_gc16_us) == 264, "telemetry.ema_gc16_us offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, telemetry.frames_pushed) == 268, "telemetry.frames_pushed offset");
+VDA_STATIC_ASSERT(offsetof(struct VdaEpdcRingPage, telemetry.lut_coalesced) == 276, "telemetry.lut_coalesced offset");
 
 #ifndef __cplusplus
 /* Inline lock-free MPSC ring helpers (C11 atomics, IDIV_COUNT=0) */
