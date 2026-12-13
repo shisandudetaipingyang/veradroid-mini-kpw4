@@ -37,6 +37,17 @@ else
     fail "Mini HWC frame pacing"
 fi
 
+if ( . "$boot/mini-config.conf" &&
+     [ "$KFB_DIM:$KFB_ANIM_MODE:$KFB_EDGE_BACK:$G_EDGE_BACK" = 0:0:0:0 ] ) &&
+   awk '$1=="com.tencent.weread.eink" {eink=$2; e++}
+        $1=="com.tencent.weread" {standard=$2; s++}
+        END {exit !(e==1 && s==1 && eink==standard && eink ~ /(^|;)KFB_FLASH=6(;|$)/ &&
+                    eink ~ /(^|;)KFB_LIGHTF=1(;|$)/ && eink ~ /(^|;)OEC_FLING=1(;|$)/)}' "$boot/appprofiles.conf"; then
+    ok "Mini reading gestures and matching WeRead profiles"
+else
+    fail "Mini reading defaults or WeRead profiles"
+fi
+
 if awk '
     /^type lifeline_arm / {life=NR}
     /^type safety_preflight / {safe=NR}

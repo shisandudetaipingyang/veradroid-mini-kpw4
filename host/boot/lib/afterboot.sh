@@ -892,6 +892,17 @@ ab_persistent_settings() {
     fi
 }
 
+# Add to the once-per-build Android batch. Leave existing immersive policies alone.
+ab_weread_immersive() {
+    case "${SINGLE_APP:-}" in
+        com.tencent.weread.eink|com.tencent.weread)
+            _ab_once_cmd="${_ab_once_cmd:+$_ab_once_cmd; }"'policy=$(settings get global policy_control) || exit 1
+            case "$policy" in
+                ""|null) settings put global policy_control immersive.full=com.tencent.weread.eink,com.tencent.weread || exit 1 ;;
+            esac' ;;
+    esac
+}
+
 ab_housekeeping() {
     ab_live || return 0
     if [ -n "$_ab_ss" ]; then
@@ -925,6 +936,7 @@ ab_housekeeping() {
     _ab_retry=0
     if [ -n "$AB_ONCE" ]; then
         _ab_once_cmd='settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0; settings put global device_provisioned 1; settings put secure user_setup_complete 1; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0'
+        ab_weread_immersive
         _ab_trim_cmd='pm disable-user --user 0 android.ext.services'
         if lowmem; then
             set -- $(heap_values); hg=$1; hs=$2   # 和 heap_fix 一致（memory.sh）

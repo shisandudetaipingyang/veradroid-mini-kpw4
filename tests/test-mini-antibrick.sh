@@ -510,17 +510,19 @@ if (
     printf '%s\n' KFB_DITHER=0 KFB_HZ=30 KFB_SCROLLDELAY=500 KFB_ADAPTIVE=0 > "$SYS/settings.conf"
     for pkg in com.tencent.weread.eink com.tencent.weread; do
         awk -v pkg="$pkg" '$1==pkg {print $2}' "$_V44_HS/appprofiles.conf" | tr ';' '\n' > "$SYS/settings.app"
-        grep -qx KFB_HOLD=24 "$SYS/settings.app" && grep -qx KFB_SETTLE=18 "$SYS/settings.app" || exit 1
+        grep -qx KFB_HOLD=16 "$SYS/settings.app" && grep -qx KFB_SETTLE=14 "$SYS/settings.app" || exit 1
         settings_load
         [ "$(kindle_ui_mode):$RETURN_MODE" = keep:off ] || exit 1
-        [ "$KFB_MODE:$KFB_FLASH:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 4:12:0:1.3:3:1 ] || exit 1
+        [ "$KFB_SMOOTH:$KFB_MODE:$KFB_FLASH:$KFB_NEWWIN:$KFB_HOLD:$KFB_SETTLE" = 5:4:6:1:16:14 ] || exit 1
+        [ "$KFB_LIGHTF:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 1:0:1.35:3:1 ] || exit 1
+        [ "$KFB_DIM:$KFB_ANIM_MODE:$KFB_EDGE_BACK:$G_EDGE_BACK" = 0:0:0:0 ] || exit 1
         [ "$GLOB_KFB_DITHER:$GLOB_KFB_DARKEN:$KFB_HZ" = 0:1:30 ] || exit 1
         [ "$(epd_scroll_lines | grep '^SCROLL')" = "$(printf '%s\n' 'SCROLLDELAY 180' 'SCROLLSTYLE 1' 'SCROLLWFM 0')" ] || exit 1
-        [ "$OEC_TOAST:$OEC_DLGBORDER:$OEC_SMOOTH" = 1:1:1 ] || exit 1
+        [ "$OEC_TOAST:$OEC_DLGBORDER:$OEC_SMOOTH:$OEC_FLING" = 1:1:1:1 ] || exit 1
     done
     printf '%s\n' KFB_SMOOTH=5 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
     settings_load
-    [ "$KFB_HOLD:$KFB_SETTLE" = 24:18 ] || exit 1
+    [ "$KFB_HOLD:$KFB_SETTLE" = 16:14 ] || exit 1
     printf '%s\n' KFB_SMOOTH=0 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
     settings_load
     [ "$KFB_HOLD:$KFB_SETTLE" = 0:0 ]
@@ -794,6 +796,30 @@ if (
     adb_sh() { [ "$1" = 'getprop sys.boot_completed' ] && printf '1\r\n'; }
     ab_boot_completed
 ); then ok "kiosk safety, DNS, profile, delayed work, replacement and APK order"; else notok "kiosk boot order"; fi
+
+if (
+    . "$_lib/afterboot.sh"
+    settings() {
+        case "$*" in
+            'get global policy_control') [ "$existing" != unreadable ] && printf '%s\n' "$existing" ;;
+            *) echo "$*" ;;
+        esac
+    }
+    _ab_once_cmd=:
+    SINGLE_APP=other.reader
+    ab_weread_immersive
+    [ "$_ab_once_cmd" = : ] || exit 1
+    for SINGLE_APP in com.tencent.weread.eink com.tencent.weread; do
+        _ab_once_cmd=:
+        ab_weread_immersive
+        existing=null
+        [ "$(eval "$_ab_once_cmd")" = 'put global policy_control immersive.full=com.tencent.weread.eink,com.tencent.weread' ] || exit 1
+        existing='immersive.status=*'
+        [ -z "$(eval "$_ab_once_cmd")" ] || exit 1
+        existing=unreadable
+        if (eval "$_ab_once_cmd"); then exit 1; fi
+    done
+); then ok "WeRead immersive policy respects existing settings"; else notok "WeRead immersive policy"; fi
 
 if (
     . "$_lib/afterboot.sh"

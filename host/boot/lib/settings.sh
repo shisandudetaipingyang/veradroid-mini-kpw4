@@ -300,8 +300,9 @@ settings_load() {
 SMOOTH_KEYS="KFB_PACE KFB_HOLD KFB_CLEAN KFB_REAGL_MIN KFB_MODE KFB_SETTLE KFB_SCROLLWFM KFB_SCROLLDU KFB_SCROLLDELAY KFB_GCN"
 # Used both during preset expansion and after legacy zero-valued app overrides.
 pw4_du4_timing() {
-    KFB_HOLD=24
-    KFB_SETTLE=18
+    # Briefly merge small highlights and frame bursts without waiting a full 20 Hz tick.
+    KFB_HOLD=16
+    KFB_SETTLE=14
 }
 smooth_apply() {
     case "$KFB_SMOOTH" in
