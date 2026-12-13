@@ -24,11 +24,17 @@ else
 fi
 if grep -qx 'KFB_SMOOTH=2' "$boot/mini-config.conf" &&
    grep -qx 'KFB_DARKEN=1' "$boot/mini-config.conf" &&
-   grep -Eq '^APP_COMPILE=(off|auto)$' "$boot/mini-config.conf" &&
+   grep -qx 'APP_COMPILE=off' "$boot/mini-config.conf" &&
    grep -qx 'BOOST_MS=650' "$boot/mini-config.conf"; then
     ok "Mini packer defaults and 650 ms boost"
 else
     fail "Mini packer defaults or boost"
+fi
+
+if ( . "$boot/mini-config.conf" && [ "$KFB_HWC:$KFB_HZ" = 1:20 ] ); then
+    ok "Mini uses the 20 Hz HWC preset"
+else
+    fail "Mini HWC frame pacing"
 fi
 
 if awk '

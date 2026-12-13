@@ -174,7 +174,7 @@ single_app_shortcut_sync() {
 
 # PW4：硬件抖动默认改成关（models/old-base.conf，PxP 有序抖动把深灰纯色块画成竖条纹）。桌面的设置页一保存就把当时的
 # KFB_DITHER=3 也写进了 settings.conf，默认值改了老用户收不到：每台机器只做一次，删掉 settings.conf 里的 KFB_DITHER=3
-# （回到机型默认 0）。之后用户在 设置 → 显示 里再选“有序点阵”，就照用户的。
+# （回到机型默认 0）。之后仍可在设置里选“有序点阵”。微信读书等应用的抖动设置在迁移后单独加载。
 dither_migrate() {
     [ -f "$SYS/settings.conf" ] && [ ! -f "$SYS/.dither-default-0" ] || return 0
     if grep -q '^KFB_DITHER=3$' "$SYS/settings.conf"; then

@@ -114,8 +114,15 @@ reading_hwui_apply() {
     mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         _heap_prop debug.hwui.render_dirty_regions true
-        _heap_prop ro.hwui.texture_cache_size 16
-        _heap_prop ro.hwui.layer_cache_size 10
+        if [ "${MODEL_SUB:-}" = pw4 ]; then
+            # Allow 10 MiB more for covers and layers across tab switches.
+            _heap_prop ro.hwui.texture_cache_size 24
+            _heap_prop ro.hwui.texture_cache_flushrate 0.75
+            _heap_prop ro.hwui.layer_cache_size 12
+        else
+            _heap_prop ro.hwui.texture_cache_size 16
+            _heap_prop ro.hwui.layer_cache_size 10
+        fi
         _heap_prop ro.hwui.shape_cache_size 2
         _heap_prop ro.hwui.text_small_cache_width 1024
         _heap_prop ro.hwui.text_small_cache_height 512
@@ -328,7 +335,8 @@ ksm_restore() {
 }
 vm_tune_on() {
     # Start background writeback earlier and bound bursts on slow eMMC.
-    for _vt_kv in "page-cluster:0" "vfs_cache_pressure:${VM_VFS_CACHE_PRESSURE:-60}" "dirty_background_ratio:${VM_DIRTY_BG_RATIO:-3}" "dirty_ratio:${VM_DIRTY_RATIO:-10}"; do
+    # Favor reuse of thumbnail directory entries and inodes on eMMC.
+    for _vt_kv in "page-cluster:0" "vfs_cache_pressure:${VM_VFS_CACHE_PRESSURE:-40}" "dirty_background_ratio:${VM_DIRTY_BG_RATIO:-3}" "dirty_ratio:${VM_DIRTY_RATIO:-10}"; do
         _vt_k=${_vt_kv%%:*}; _vt_v=${_vt_kv#*:}; _vt_f=/proc/sys/vm/$_vt_k
         [ -w "$_vt_f" ] || continue
         # Writing a ratio would silently clear the corresponding byte limit.
@@ -512,7 +520,7 @@ reading_tcp_on() {
         *) return 0 ;;
     esac
     _rt_dir=/proc/sys/net/ipv4
-    for _rt_key in tcp_fastopen tcp_low_latency tcp_tw_reuse tcp_keepalive_time; do
+    for _rt_key in tcp_fastopen tcp_low_latency tcp_tw_reuse tcp_keepalive_time tcp_slow_start_after_idle; do
         _rt_file=$_rt_dir/$_rt_key
         _rt_state=$W/reading.$_rt_key
         [ -w "$_rt_file" ] && [ ! -f "$_rt_state" ] || continue
@@ -521,6 +529,7 @@ reading_tcp_on() {
         case "$_rt_key" in
             tcp_fastopen) _rt_new=$((_rt_old | 1)) ;;
             tcp_low_latency) _rt_new=1 ;;
+            tcp_slow_start_after_idle) _rt_new=0 ;;
             tcp_tw_reuse)
                 [ "$_rt_old" = 0 ] && [ -r "$_rt_dir/tcp_timestamps" ] || continue
                 read -r _rt_ts < "$_rt_dir/tcp_timestamps" && [ "$_rt_ts" = 1 ] || continue
@@ -537,7 +546,7 @@ reading_tcp_on() {
 }
 
 reading_tcp_restore() {
-    for _rt_key in tcp_fastopen tcp_low_latency tcp_tw_reuse tcp_keepalive_time; do
+    for _rt_key in tcp_fastopen tcp_low_latency tcp_tw_reuse tcp_keepalive_time tcp_slow_start_after_idle; do
         _rt_file=/proc/sys/net/ipv4/$_rt_key
         _rt_state=$W/reading.$_rt_key
         [ -f "$_rt_state" ] && [ -w "$_rt_file" ] || continue

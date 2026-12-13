@@ -431,19 +431,35 @@ if (
     R=$W/rootfs
     cpu=$W/cpu
     gov=$cpu/cpufreq/ondemand
-    mkdir -p "$R/system" "$gov" "$cpu/cpu0/cpufreq" "$W/net" || exit 1
+    mkdir -p "$R/system" "$gov" "$cpu/cpu0/cpufreq" "$W/net" "$W/vm" || exit 1
     sed -e "s|/proc/meminfo|$W/meminfo|g" -e "s|/sys/devices/system/cpu|$cpu|g" \
-        -e "s|/proc/sys/net/ipv4|$W/net|g" "$_lib/memory.sh" > "$W/memory.sh" || exit 1
+        -e "s|/proc/sys/vm|$W/vm|g" -e "s|/proc/sys/net/ipv4|$W/net|g" "$_lib/memory.sh" > "$W/memory.sh" || exit 1
     . "$W/memory.sh"
     t() { :; }
     echo 'MemTotal: 514048 kB' > "$W/meminfo"
     prop=$R/system/build.prop
     printf '%s\n' debug.hwui.render_dirty_regions=false ro.hwui.texture_cache_size=12 other=keep > "$prop"
+    MODEL_SUB=pw3
+    reading_hwui_apply
+    grep -qx 'ro.hwui.texture_cache_size=16' "$prop" &&
+        grep -qx 'ro.hwui.layer_cache_size=10' "$prop" || exit 1
+    MODEL_SUB=pw4
     reading_hwui_apply
     grep -qx 'debug.hwui.render_dirty_regions=true' "$prop" &&
-        grep -qx 'ro.hwui.texture_cache_size=16' "$prop" &&
+        grep -Fxq 'ro.hwui.texture_cache_size=24' "$prop" &&
+        grep -Fxq 'ro.hwui.texture_cache_flushrate=0.75' "$prop" &&
+        grep -Fxq 'ro.hwui.layer_cache_size=12' "$prop" &&
         grep -qx 'ro.hwui.text_large_cache_width=2048' "$prop" &&
         grep -qx other=keep "$prop" || exit 1
+    unset VM_VFS_CACHE_PRESSURE
+    echo 100 > "$W/vm/vfs_cache_pressure"
+    vm_tune_on
+    grep -qx 40 "$W/vm/vfs_cache_pressure" || exit 1
+    VM_VFS_CACHE_PRESSURE=65
+    vm_tune_on
+    grep -qx 65 "$W/vm/vfs_cache_pressure" || exit 1
+    vm_tune_restore
+    grep -qx 100 "$W/vm/vfs_cache_pressure" || exit 1
     echo ondemand > "$cpu/cpu0/cpufreq/scaling_governor"
     for knob in up_threshold sampling_down_factor sampling_rate io_is_busy; do echo 9 > "$gov/$knob"; done
     cpu_gov_tune_on
@@ -454,11 +470,24 @@ if (
     echo 2 > "$W/net/tcp_fastopen"
     echo 7200 > "$W/net/tcp_keepalive_time"
     echo 0 > "$W/net/tcp_tw_reuse"
+    echo 1 > "$W/net/tcp_slow_start_after_idle"
     reading_tcp_on
+    reading_tcp_on
+    grep -qx 0 "$W/net/tcp_slow_start_after_idle" || exit 1
     [ "$(cat "$W/net/tcp_fastopen")/$(cat "$W/net/tcp_keepalive_time")/$(cat "$W/net/tcp_tw_reuse")" = 3/300/0 ] || exit 1
     reading_tcp_restore
-    [ "$(cat "$W/net/tcp_fastopen")/$(cat "$W/net/tcp_keepalive_time")" = 2/7200 ]
-); then ok "PW4 HWUI, ondemand and reversible TCP tuning"; else notok "PW4 reading tuning"; fi
+    grep -qx 1 "$W/net/tcp_slow_start_after_idle" || exit 1
+    [ "$(cat "$W/net/tcp_fastopen")/$(cat "$W/net/tcp_keepalive_time")" = 2/7200 ] || exit 1
+    # An already disabled knob needs no saved state. Respect later host edits.
+    echo 0 > "$W/net/tcp_slow_start_after_idle"
+    reading_tcp_on
+    [ ! -f "$W/reading.tcp_slow_start_after_idle" ] || exit 1
+    echo 1 > "$W/net/tcp_slow_start_after_idle"
+    echo 600 > "$W/net/tcp_keepalive_time"
+    reading_tcp_restore
+    grep -qx 1 "$W/net/tcp_slow_start_after_idle" &&
+        grep -qx 600 "$W/net/tcp_keepalive_time"
+); then ok "PW4 HWUI, ondemand and reversible VM/TCP tuning"; else notok "PW4 reading tuning"; fi
 
 if (
     set +u
@@ -477,11 +506,15 @@ if (
     cp "$_V44_HS/mini-config.conf" "$VD/boot/" || exit 1
     . "$VD/boot/mini-config.conf"
     [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 650:24:18:180 ] || exit 1
+    W=$SYS
+    printf '%s\n' KFB_DITHER=0 KFB_HZ=30 KFB_SCROLLDELAY=500 KFB_ADAPTIVE=0 > "$SYS/settings.conf"
     for pkg in com.tencent.weread.eink com.tencent.weread; do
         awk -v pkg="$pkg" '$1==pkg {print $2}' "$_V44_HS/appprofiles.conf" | tr ';' '\n' > "$SYS/settings.app"
         grep -qx KFB_HOLD=24 "$SYS/settings.app" && grep -qx KFB_SETTLE=18 "$SYS/settings.app" || exit 1
         settings_load
-        [ "$KFB_MODE:$KFB_FLASH:$KFB_DARKEN:$KFB_CONTRAST:$KFB_SCROLLDELAY" = 4:12:1:1.5:180 ] || exit 1
+        [ "$KFB_MODE:$KFB_FLASH:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 4:12:0:1.3:3:1 ] || exit 1
+        [ "$GLOB_KFB_DITHER:$GLOB_KFB_DARKEN:$KFB_HZ" = 0:1:30 ] || exit 1
+        [ "$(epd_scroll_lines | grep '^SCROLL')" = "$(printf '%s\n' 'SCROLLDELAY 180' 'SCROLLSTYLE 1' 'SCROLLWFM 0')" ] || exit 1
         [ "$OEC_TOAST:$OEC_DLGBORDER:$OEC_SMOOTH" = 1:1:1 ] || exit 1
     done
     printf '%s\n' KFB_SMOOTH=5 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
