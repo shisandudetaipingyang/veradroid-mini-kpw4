@@ -111,7 +111,8 @@ reading_hwui_apply() {
     f=$R/system/build.prop
     [ -f "$f" ] || return 0
     _hf_kv=""
-    mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+    read -r _hf_label mt _ < /proc/meminfo
+    [ "$_hf_label" = MemTotal: ] || mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         _heap_prop debug.hwui.render_dirty_regions true
         if [ "${MODEL_SUB:-}" = pw4 ]; then
@@ -854,15 +855,18 @@ memory_pressure() {
 dedup_start() {
     [ "${CACHE_DEDUP:-1}" = 1 ] && [ -x "$VD/bin/vdloopdio" ] && [ -f "$SYSTEM_IMG" ] || return 0
     # 若内核支持并已对系统盘开启 LOOP_SET_DIRECT_IO，无需轮询 --drop
-    _dd_dio=1; _dd_any=0
-    for _dd_l in $(img_loops); do
-        _dd_any=1
-        [ "$(cat /sys/block/$_dd_l/loop/dio 2>/dev/null)" = 1 ] || { _dd_dio=0; break; }
-    done
-    [ "$_dd_any" = 1 ] && [ "$_dd_dio" = 1 ] && return 0
-    d=$(awk '$2 == "/mnt/base-us" {print $1}' /proc/mounts | tail -1)
-    n=$(echo "${d##*/}" | sed 's/^loop//'); bk=
-    case "$d" in /dev/loop*) bk=$(cat /sys/block/loop$n/loop/backing_file 2>/dev/null) ;; esac
+    # PW4 has no loop direct I/O. Probe only on newer kernels.
+    if [ "${MODEL_SUB:-}" != pw4 ]; then
+        _dd_dio=1; _dd_any=0
+        for _dd_l in $(img_loops); do
+            _dd_any=1
+            [ "$(cat /sys/block/$_dd_l/loop/dio 2>/dev/null)" = 1 ] || { _dd_dio=0; break; }
+        done
+        [ "$_dd_any" = 1 ] && [ "$_dd_dio" = 1 ] && return 0
+    fi
+    d=$(awk '$2 == "/mnt/base-us" {d=$1} END {print d}' /proc/mounts)
+    bk=
+    case "$d" in /dev/loop*) read -r bk 2>/dev/null < "/sys/block/${d##*/}/loop/backing_file" || bk= ;; esac
     case "$bk" in /dev/*) [ -b "$bk" ] || bk= ;; *) bk= ;; esac
     alive $W/dedup.pid && return 0
     (

@@ -343,12 +343,14 @@ type lifeline_arm >/dev/null 2>&1 && lifeline_arm
 type safety_preflight >/dev/null 2>&1 && { safety_preflight || { t "safety: preflight refused, staying in the Kindle UI"; exit 1; }; }
 _boot_boost=1
 cpu_gov_set performance 2>/dev/null || true
-sh $VD/boot/stop.sh --stale >/dev/null 2>&1
+sh "$VD/boot/stop.sh" --stale "${_cg_token:-}" >/dev/null 2>&1 || { t "stale cleanup failed"; exit 1; }
+t "stale cleanup finished"
 # Stale cleanup can restore the previous governor and cancel its timer.
 [ -f "$W/cpu_gov.state" ] || cpu_gov_set performance 2>/dev/null || true
 rm -f $SYS/settings.app $W/appprof.pkg      # 上次运行时某个应用的显示参数：冷启动从桌面开始
 storage_mount || { vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
 settings_load
+t "storage and settings ready"
 if [ "${APP:-home}" = "home" ] && single_app_active; then APP=$SINGLE_APP; fi
 _wx_ready=0
 # Pre-mount WeRead telemetry/log/code_cache tmpfs BEFORE Android init (2nd+ boot) so zero cold-boot log writes hit slow eMMC
@@ -392,10 +394,11 @@ boot_notice() {
 }
 FRAMEWORK_AFTER_SAVE=boot_notice
 framework_stop || { t "cannot pause kindle ui"; vd_notice "VeraDroid：没能暂停 Kindle 界面，没有启动" "VeraDroid: could not pause the Kindle UI, not started"; exit 1; }
-[ -z "${_notice_pid:-}" ] || wait "$_notice_pid" 2>/dev/null || true
-splash_after_stop &
+# Serialize splash drawing, but overlap the initial paint with preparation.
 [ -x "$FBINK" ] || { t "no fbink; continuing with framebuffer/eips fallback"; FBINK=; }
 display_prepare
+[ -z "${_notice_pid:-}" ] || wait "$_notice_pid" 2>/dev/null || true
+splash_after_stop &
 type mini_preinstall_apk_pending >/dev/null 2>&1 && mini_preinstall_apk_pending && mini_installing_flag_set
 touch $X/ctl/sleep       # 开机画面期间，显示桥不画 Android 的帧（开机完成后 splash_end 放开）
 rm -f $W/epd.restarts $W/input.restarts   # watchdog.sh helpers_supervise：每次开机各最多重启 3 次
@@ -429,6 +432,8 @@ type ensure_installd_dirs >/dev/null 2>&1 && ensure_installd_dirs   # Pre-create
 container_start || { type safety_fail >/dev/null 2>&1 && safety_fail "container_start failed"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：系统没能启动（容器起不来），已回到 Kindle" "VeraDroid: Android could not be started, back to Kindle"; exit 1; }
 bat_baseline       # 电量统计起点（energy.sh）
 net_start
+# ctl/sleep currently hides the boot splash, before the first app frame.
+if [ "$APP" = com.tencent.weread.eink ]; then reading_wifi_tick boot || true; fi
 echo "$APP" > $X/ctl/app
 splash_update 20
 dedup_start

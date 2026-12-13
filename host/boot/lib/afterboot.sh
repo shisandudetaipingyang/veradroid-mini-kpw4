@@ -430,13 +430,44 @@ single_app_slim() {
     set -- "$SYS/data/app/$SINGLE_APP"-*/base.apk
     _sl_key=
     if [ "$#" = 1 ] && [ -f "$1" ]; then
-        _sl_meta=$(stat -c '%n:%i:%s:%Y:%Z' "$1" "$_sl_conf" 2>/dev/null) &&
-            _sl_key="${ABV:-}:${APP_SLIM:-auto}:$_sl_meta"
+        # Avoid hashing the large APK. BusyBox builds may omit stat or
+        # print literal placeholders for unsupported conversion letters.
+        _sl_meta=$(stat -c '%i:%s:%Y' "$1" 2>/dev/null) || _sl_meta=
+        case "$_sl_meta" in
+            ''|*[!0-9:]*|:*|*::*|*:) _sl_meta= ;;
+            *:*:*) ;;
+            *) _sl_meta= ;;
+        esac
+        if [ -z "$_sl_meta" ]; then
+            _sl_meta=$(LC_ALL=C ls -ildn "$1" 2>/dev/null) || _sl_meta=
+            # ls can round timestamps to minutes. Include Android's local
+            # version code when available, without a live dumpsys call.
+            if [ -n "$_sl_meta" ] && type appslim_vc >/dev/null 2>&1; then
+                _sl_meta="$_sl_meta:$(appslim_vc "$SINGLE_APP")"
+            fi
+        fi
+        _sl_policy=$(cksum < "$_sl_conf" 2>/dev/null) || _sl_policy=$(cat "$_sl_conf") || return 0
+        _sl_user=
+        if type appslim_user >/dev/null 2>&1; then _sl_user=$(appslim_user "$SINGLE_APP"); fi
+        [ -z "$_sl_meta" ] || _sl_key="${ABV:-}:${APP_SLIM:-auto}:$_sl_user:$1:$_sl_meta:$_sl_policy"
     fi
     [ -n "$_sl_key" ] && [ "$(cat "$_sl_file" 2>/dev/null)" = "$_sl_key" ] && return 0
     rm -f "$_sl_file"
+    # Upstream also returns success on lock contention or missing PM.
+    as_vc=
     appslim_apply "$SINGLE_APP" prelaunch || return 0
-    [ -z "$_sl_key" ] || printf '%s\n' "$_sl_key" > "$_sl_file"
+    if type appslim_vc_live >/dev/null 2>&1 && [ -z "$as_vc" ]; then return 0; fi
+    [ -n "$_sl_key" ] || return 0
+    printf '%s\n' "$_sl_key" > "$_sl_file.tmp" && mv -f "$_sl_file.tmp" "$_sl_file"
+}
+
+single_app_profile() {
+    type appprof_fg >/dev/null 2>&1 || return 1
+    _sa_serial=${_settings_serial:-0}
+    appprof_fg "$SINGLE_APP" || return 1
+    # appprof_send normally reloads settings. Older helpers may skip it.
+    if [ -f "$SYS/settings.app" ] && [ "$_sa_serial" = "${_settings_serial:-0}" ]; then settings_load; fi
+    t "[single-app] applied display profile for $SINGLE_APP"
 }
 
 single_app_boot() {
@@ -452,6 +483,9 @@ single_app_boot() {
         t "[single-app] package $SINGLE_APP not installed, launching MiniStub install prompt"
         adb_sh 'am start -n com.veradroid.mini/.KioskActivity' >/dev/null 2>&1 || true
         return 0
+    fi
+    if [ "$SINGLE_APP" = com.tencent.weread.eink ]; then
+        type reading_wifi_tick >/dev/null 2>&1 && reading_wifi_tick dispatch || true
     fi
     [ "${_wx_ready:-0}" = 1 ] || weread_xlog_tmpfs
     # Batch pre-launch guards (SegmentService, optional audio stop) + pidof/monkey dispatch into 1 adb_sh round-trip.
@@ -493,14 +527,11 @@ single_app_boot() {
     else
         : > "$W/single_app.started" 2>/dev/null || true
     fi
-    # 单应用直达模式没有 VeraHome 的任务栈监听，不会有人发 "fg <包名>"。不补这一次，appprofiles.conf 里的
-    # KFB_SMOOTH/KFB_FLASH 永远不会下发（PW4 冷启动实测：settings.app 为空、EPD 日志没有 SET 行）。
-    [ -f "$VD/boot/lib/appprof.sh" ] && . "$VD/boot/lib/appprof.sh"
-    if [ "$_sa_up" = 1 ] && type appprof_fg >/dev/null 2>&1; then
-        appprof_fg "$SINGLE_APP" || true
-        # The final HOLD/scroll push must see the foreground profile.
-        [ ! -f "$SYS/settings.app" ] || settings_load
-        t "[single-app] applied display profile for $SINGLE_APP"
+    if [ "$_sa_up" = 1 ]; then
+        read -r _sa_fg 2>/dev/null < "$W/appprof.pkg" || _sa_fg=
+        if [ "${_sa_prepared:-}" != "$SINGLE_APP" ] || [ "$_sa_fg" != "$SINGLE_APP" ] || [ ! -s "$SYS/settings.app" ]; then
+            single_app_profile || true
+        fi
     fi
     t "[single-app] dispatch $SINGLE_APP (up=$_sa_up)"
     return 0
@@ -751,6 +782,18 @@ after_boot() {
         _ab_owner=$(cat "$W/container.pid" 2>/dev/null)
         [ -n "$_ab_owner" ] || return 0
     fi
+    # Prepare the existing WeRead profile while Android boots behind the
+    # splash. Keep user overrides, density changes and installs on the live path.
+    _sa_prepared=
+    type appprof_fg >/dev/null 2>&1 || [ ! -f "$VD/boot/lib/appprof.sh" ] || . "$VD/boot/lib/appprof.sh"
+    if [ "${MODEL_SUB:-}" = pw4 ] && [ "${SINGLE_APP:-}" = com.tencent.weread.eink ] &&
+       [ "${APP:-}" = "$SINGLE_APP" ] && [ -f "$W/splash.on" ] &&
+       [ -s "$X/appprof" ] && pkg_installed "$SINGLE_APP" && ! mini_preinstall_apk_pending &&
+       ! ls "$VD/apps/"*.apk >/dev/null 2>&1 &&
+       awk -v p="$SINGLE_APP" '$1==p && $2=="b" && $3 !~ /DENSITY=/ {ok=1} END{exit !ok}' "$X/appprof" &&
+       ab_live && single_app_profile; then
+        _sa_prepared=$SINGLE_APP
+    fi
     # First boot after an upgrade re-dexopts every app: wait up to 30 min with adaptive cadence
     # (1s for first 60s to cut post-boot_completed overshoot, 2s until 5 min, then 10s).
     while :; do
@@ -808,20 +851,31 @@ after_boot() {
 }
 
 ab_dispatch() {
-    # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
     reading_tcp_on
-    dns_apply
+    # Hostnet already has the auto resolvers. Overlap netd refresh with
+    # launch, joining this child before maintenance. Custom DNS goes first.
+    _ab_dns=
+    if [ "${DNS_MODE:-auto}" = auto ] && [ -s "$X/hostnet" ]; then
+        dns_apply &
+        _ab_dns=$!
+    else
+        dns_apply
+    fi
     single_app_boot || true
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true
-    # Guarantee ADAPTIVE + HOLD + NOBLACK are pushed to veradroid-epd on every boot
+    # epd_send passes its arguments as a single string to a bounded writer.
     if type epd_send >/dev/null 2>&1; then
-        epd_send ADAPTIVE "${KFB_ADAPTIVE:-0}" 2>/dev/null || true
-        epd_send HOLD "${KFB_HOLD:-0}" 2>/dev/null || true
-        type epd_send_scroll >/dev/null 2>&1 && epd_send_scroll || true
-        epd_send NOBLACK 2>/dev/null || true
+        _ab_epd="ADAPTIVE ${KFB_ADAPTIVE:-0}
+HOLD ${KFB_HOLD:-0}"
+        if type epd_scroll_lines >/dev/null 2>&1; then
+            _ab_epd="$_ab_epd
+$(epd_scroll_lines)"
+        fi
+        epd_send "$_ab_epd
+NOBLACK" 2>/dev/null || true
     fi
+    [ -z "$_ab_dns" ] || wait "$_ab_dns" 2>/dev/null || true
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
-    type reading_wifi_tick >/dev/null 2>&1 && reading_wifi_tick || true
 }
 
 ab_persistent_settings() {

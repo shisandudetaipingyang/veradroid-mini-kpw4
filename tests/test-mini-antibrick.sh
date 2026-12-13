@@ -58,6 +58,7 @@ for f in \
     "$HB/vdctl" \
     "$HB/vdlifeline" \
     "$HB/vd-charge-opt.sh" \
+    "$HOST/boot/stop.sh" \
     "$HOST/boot/lib/watchdog.sh" \
     "$HOST/boot/lib/safety.sh" \
     "$HOST/boot/lib/lifeline.sh" \
@@ -500,7 +501,6 @@ if (
     model_sub() { echo pw4; }
     lowmem_ram() { return 0; }
     lowmem() { return 0; }
-    kindle_ui_mode() { echo stop; }
     single_app_active() { return 0; }
     mkdir -p "$VD/boot"
     cp "$_V44_HS/mini-config.conf" "$VD/boot/" || exit 1
@@ -512,6 +512,7 @@ if (
         awk -v pkg="$pkg" '$1==pkg {print $2}' "$_V44_HS/appprofiles.conf" | tr ';' '\n' > "$SYS/settings.app"
         grep -qx KFB_HOLD=24 "$SYS/settings.app" && grep -qx KFB_SETTLE=18 "$SYS/settings.app" || exit 1
         settings_load
+        [ "$(kindle_ui_mode):$RETURN_MODE" = keep:off ] || exit 1
         [ "$KFB_MODE:$KFB_FLASH:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 4:12:0:1.3:3:1 ] || exit 1
         [ "$GLOB_KFB_DITHER:$GLOB_KFB_DARKEN:$KFB_HZ" = 0:1:30 ] || exit 1
         [ "$(epd_scroll_lines | grep '^SCROLL')" = "$(printf '%s\n' 'SCROLLDELAY 180' 'SCROLLSTYLE 1' 'SCROLLWFM 0')" ] || exit 1
@@ -548,6 +549,11 @@ if (
     MODEL_SUB=pw4 SINGLE_APP=com.tencent.weread.eink WIFI_PS=auto SINGLE_APP_AUTOWIFI=0
     wifi_ps_tick() { echo "$WIFI_PS"; }
     wifi_ps_restore() { echo restored; }
+    : > "$X/ctl/sleep"
+    [ "$(reading_wifi_tick boot)" = off ] && [ "$(WIFI_PS=on reading_wifi_tick boot)" = on ] || exit 1
+    : > "$W/saver_frozen"
+    [ "$(reading_wifi_tick boot)" = restored ] || exit 1
+    rm -f "$W/saver_frozen" "$X/ctl/sleep"
     : > "$W/single_app.started"
     [ "$(reading_wifi_tick)" = off ] || exit 1
     : > "$X/ctl/sleep"
@@ -579,12 +585,26 @@ if (
     echo "$SINGLE_APP rules" > "$APPSLIM_CONF"
     apk="$SYS/data/app/$SINGLE_APP-1/base.apk"
     : > "$apk"
+    stat() { return 1; }
     appslim_apply() { echo applied >> "$SYS/calls"; }
     single_app_slim
     single_app_slim
     echo update >> "$apk"
     single_app_slim
-    [ "$(wc -l < "$SYS/calls")" -eq 2 ]
+    [ "$(wc -l < "$SYS/calls")" -eq 2 ] || exit 1
+    stat() { echo '%i:%s:%Y'; }
+    echo "$SINGLE_APP other" > "$APPSLIM_CONF"
+    single_app_slim
+    single_app_slim
+    [ "$(wc -l < "$SYS/calls")" -eq 3 ] || exit 1
+    APP_SLIM=off
+    appslim_vc_live() { :; }
+    single_app_slim
+    [ ! -f "$SYS/data/.vd-appslim-$SINGLE_APP" ] || exit 1
+    appslim_apply() { as_vc=12; echo applied >> "$SYS/calls"; }
+    single_app_slim
+    single_app_slim
+    [ "$(wc -l < "$SYS/calls")" -eq 5 ]
 ); then ok "appslim skips repeat boot and detects APK change"; else notok "appslim stamp"; fi
 
 if (
@@ -596,6 +616,110 @@ if (
     memory_pressure && grep -q 'memory_pressure && .*vdloopdio.*--drop' "$_lib/memory.sh" &&
         grep -Fq 'CACHE_DEDUP_S:-30' "$_lib/memory.sh"
 ); then ok "dedup checks every 30s below 90 MiB"; else notok "dedup pressure gate"; fi
+if (
+    . "$_lib/watchdog.sh"
+    W=$TMPROOT/ime VD_TEST_PROC=$TMPROOT/ime
+    mkdir -p "$W/42" "$W/43"
+    : > "$W/booted"
+    lowmem_ram() { return 0; }
+    memory_pressure() { return 0; }
+    pidof() { echo "$ime"; }
+    t() { :; }
+    adb_sh_t() {
+        case "$2" in
+            dumpsys*) echo probe >> "$W/calls"; echo "com.tencent.weread.eink mInputShown=$shown" ;;
+            'am send-trim-memory com.veradroid.ime RUNNING_LOW') echo trim >> "$W/calls" ;;
+        esac
+    }
+    sample() {
+        printf 'VmRSS: %s kB\n' "$1" > "$W/$ime/status"
+        WD_TRIM_LAST=0
+        turbo_bg_trim_tick
+    }
+    ime=42 shown=false
+    sample invalid; sample 28672; sample 30000
+    [ ! -f "$W/calls" ] || exit 1
+    WD_TRIM_SINCE=1; sample 30000
+    sample 30000; sample 29000; sample 31000
+    [ "$(xargs < "$W/calls")" = "probe trim" ] || exit 1
+    shown=true; WD_TRIM_SINCE=1; sample 33000
+    shown=false; WD_TRIM_SINCE=1; sample 33000
+    ime=43; sample 30000; WD_TRIM_SINCE=1; sample 30000
+    [ "$(xargs < "$W/calls")" = "probe trim probe probe trim probe trim" ]
+); then ok "VeraIME RSS threshold, visibility, growth and PID reset"; else notok "IME trim gate"; fi
+
+if (
+    W=$TMPROOT/stale SYS=$TMPROOT/system R=$TMPROOT/system/rootfs
+    FZ=$W/freezer VD_STOP_PIDF=$W/stop.pid VD_MOUNTS=$TMPROOT/mounts
+    mkdir -p "$W/starting"; : > "$VD_MOUNTS"
+    echo "$PPID" > "$W/starting/pid"
+    echo token > "$W/cpu_gov.boot"; echo ondemand > "$W/cpu_gov.state"
+    sed -n '/^STALE_KEEP=/,/^}/p' "$_V44_HS/stop.sh" > "$TMPROOT/stale.sh"
+    . "$TMPROOT/stale.sh"
+    pgrep() { return 1; }
+    chroot_pids() { :; }
+    stale_clean wrong && exit 1
+    stale_clean token || exit 1
+    stale_clean wrong && exit 1
+    echo "tmpfs $SYS/data/tmp tmpfs rw" > "$VD_MOUNTS"
+    stale_clean token && exit 1
+    : > "$VD_MOUNTS"; : > "$W/watchdog.pid"
+    ! stale_clean token
+); then ok "stale shortcut accepts owned boost only and rejects mounts or helpers"; else notok "stale shortcut"; fi
+
+if (
+    # Run the real stop control flow with isolated mounts and service stubs.
+    VD=$TMPROOT/stop
+    mkdir -p "$VD/boot/lib" "$VD/work/kfb" "$VD/sys" || exit 1
+    for m in settings memory memkeep freeze framework container input network tester; do
+        : > "$VD/boot/lib/$m.sh"
+    done
+    cat > "$VD/boot/lib/common.sh" <<'MOCK'
+W=$VD/work X=$VD/work/kfb FZ=$VD/freezer SYS=$VD/sys R=$VD/sys/rootfs LOG=$VD/log KLIB_MP=/books
+record() { echo "$*" >> "$VD/events"; }
+test_on() { return 1; }
+pgrep() { return 1; }
+kill() { record unexpected-kill; return 1; }
+usleep() { record unexpected-wait; }
+sync() { record sync; }
+chroot_root() { :; }
+input_stop() { record input; }
+display_stop() { record display; }
+umount() { record "unmount ${1##*/}"; }
+freezer_cleanup() { record freezer; }
+zram_restore() { record memory; }
+wifi_ps_restore() { record wifi; }
+wifi_restore_iface() { record iface; }
+framework_start() { record framework; }
+sys_holders_kill() { record holders; }
+storage_umount() { sync; record storage; }
+userstore_check() { record "check $1"; uc_line=clean; }
+test_after_stop() { record "$1"; }
+MOCK
+    echo 'usbrelease_guard() { record usb; }' > "$VD/boot/lib/usbrelease.sh"
+    printf 'tmpfs %s tmpfs rw\n' "$VD/sys/data" "$VD/sys/data/files/xlog" /other/files/xlog > "$VD/mounts"
+    sed -e "s|/tmp/veradroid-mini-stop|$VD/stop|g" -e "s|/proc/mounts|$VD/mounts|g" \
+        "$_V44_HS/stop.sh" > "$VD/boot/stop.sh" || exit 1
+    VD=$VD sh "$VD/boot/stop.sh" > "$VD/out" || exit 1
+    [ ! -f "$VD/stop.pid" ] && [ ! -d "$VD/work/kfb" ] &&
+    [ "$(xargs < "$VD/events")" = "input display unmount xlog unmount data freezer memory wifi iface framework holders sync storage check stop clean usb" ]
+); then ok "normal stop releases nested mounts, restores UI and verifies the store"; else notok "mock stop"; fi
+
+if (
+    . "$_lib/afterboot.sh"
+    X=$TMPROOT/dns; mkdir -p "$X"
+    echo dns=223.5.5.5 > "$X/hostnet"
+    DNS_MODE=auto SINGLE_APP=none
+    reading_tcp_on() { :; }
+    dns_apply() { read -r dns_pid _ < /proc/self/stat; echo "$dns_pid" > "$X/dns"; }
+    single_app_boot() { read -r launch_pid _ < /proc/self/stat; }
+    ab_dispatch
+    [ -s "$X/dns" ] && [ "$(cat "$X/dns")" != "$launch_pid" ] || exit 1
+    DNS_MODE=google
+    ab_dispatch
+    [ "$(cat "$X/dns")" = "$launch_pid" ]
+); then ok "auto host DNS runs in a joined child and custom DNS stays synchronous"; else notok "DNS dispatch"; fi
+
 if ! grep -q 'send-trim-memory com.veradroid.mini' "$_lib/watchdog.sh" &&
     grep -q 'com.veradroid.mini) _sap_adj=-' "$_lib/memory.sh"; then
     ok "panel protected and never trimmed"
@@ -630,6 +754,7 @@ if (
     mini_preinstall_apk_pending() { return 1; }
     pkg_installed() { return 0; }
     reading_tcp_on() { :; }
+    reading_wifi_tick() { echo wifi >> "$W/order"; }
     dns_apply() { echo dns >> "$W/order"; }
     weread_xlog_tmpfs() { exit 1; }
     appprof_fg() { echo profile >> "$W/order"; }
@@ -639,12 +764,26 @@ if (
     boot_data_check() { exit 1; }
     LOG=$W/log
     after_boot
-    [ "$(xargs < "$W/order")" = "safe dns launch profile ADAPTIVE HOLD NOBLACK tick tick tick tick tick tick tick tick deferred" ] || exit 1
+    [ "$(xargs < "$W/order")" = "safe dns wifi launch profile ADAPTIVE 0 HOLD 0 NOBLACK tick tick tick tick tick tick tick tick deferred" ] || exit 1
     echo $$ > "$W/pid"
     : > "$W/order"
     sleep() { echo 999 > "$W/container.pid"; }
     after_boot
-    [ "$(xargs < "$W/order")" = "safe dns launch profile ADAPTIVE HOLD NOBLACK" ] || exit 1
+    [ "$(xargs < "$W/order")" = "safe dns wifi launch profile ADAPTIVE 0 HOLD 0 NOBLACK" ] || exit 1
+    echo $$ > "$W/container.pid"
+    : > "$W/order"
+    MODEL_SUB=pw4 APP=$SINGLE_APP
+    : > "$W/splash.on"
+    echo "$SINGLE_APP b KFB_HOLD=24" > "$X/appprof"
+    settings_load() { _settings_serial=1; KFB_HOLD=24; echo loaded >> "$W/order"; }
+    appprof_fg() {
+        echo "$1" > "$W/appprof.pkg"
+        echo KFB_HOLD=24 > "$SYS/settings.app"
+        echo profile >> "$W/order"
+        settings_load
+    }
+    after_boot
+    [ "$(xargs < "$W/order")" = "profile loaded safe dns wifi launch ADAPTIVE 0 HOLD 24 NOBLACK" ] || exit 1
     echo $$ > "$W/container.pid"
     : > "$W/order"
     ab_housekeeping() { echo deferred >> "$W/order"; }
@@ -703,13 +842,13 @@ if grep -q 'grep -A2 "disabledComponents:"' "$_V44_HS/lib/afterboot.sh"; then
 else
     ok "v4.6: SegmentService check does not use fragile grep -A2"
 fi
-awk '/dns_apply/{d=NR} /single_app_boot \|\| true/{s=NR} END{exit !(d>0 && s>0 && d<s)}' "$_V44_HS/lib/afterboot.sh" && ok "v4.6: dns_apply runs before single_app_boot" || notok "v4.6: dns_apply runs before single_app_boot"
+awk '/dns_apply/{d=NR} /single_app_boot \|\| true/{s=NR} END{exit !(d>0 && s>0 && d<s)}' "$_V44_HS/lib/afterboot.sh" && ok "v4.6: DNS refresh starts before single_app_boot" || notok "v4.6: dns_apply runs before single_app_boot"
 grep -q 'SRC=\${1:-\$HERE/vdshim_v4.c}' "$REPO/src/vdshim/build-vdshim.sh" && ok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c" || notok "v4.6: build-vdshim.sh defaults to authoritative vdshim_v4.c"
 grep -q '_sup_budget_ok epd' "$_V44_HS/lib/watchdog.sh" && ok "v4.8: zero-freeze sliding-window epd supervision" || notok "v4.8: zero-freeze sliding-window epd supervision"
 grep -q 'net_guard_tick()' "$_V44_HS/lib/watchdog.sh" && ok "v4.8: self-healing net_guard_tick present" || notok "v4.8: self-healing net_guard_tick present"
 grep -qE "grep -qE '\^\(addr\|ip\)='|addr=\*\|ip=\*" "$_V44_HS/lib/watchdog.sh" && ok "v5.7: net_guard_tick matches addr= and ip= (no 21s DNS storm)" || notok "v5.7: net_guard_tick matches addr= and ip= (no 21s DNS storm)"
 grep -q '请勿操作 kindle，请勿拔掉充电器，正在优化中！' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: charging optimization screen banner present" || notok "v5.7: charging optimization screen banner present"
-grep -q 'epd_send ADAPTIVE' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: after_boot pushes ADAPTIVE on every boot" || notok "v5.7: after_boot pushes ADAPTIVE on every boot"
+grep -q '_ab_epd="ADAPTIVE' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: after_boot pushes ADAPTIVE on every boot" || notok "v5.7: after_boot pushes ADAPTIVE on every boot"
 grep -q '\.vd-bootblock\.done' "$_V44_HS/lib/afterboot.sh" && ok "v5.7: bootblock cached to skip 56s app_process storm" || notok "v5.7: bootblock cached to skip 56s app_process storm"
 
 echo "# passed $PASS, failed $FAIL"

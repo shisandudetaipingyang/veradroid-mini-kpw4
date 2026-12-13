@@ -10,7 +10,7 @@ ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$1"; }
 
 # 1. POSIX sh syntax check on modified host scripts
-for f in host/boot/veradroid.sh host/boot/mini-config.conf host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh \
+for f in host/boot/veradroid.sh host/boot/stop.sh host/boot/mini-config.conf host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh \
          host/boot/lib/memory.sh host/boot/lib/settings.sh; do
     if sh -n "$HERE/$f"; then ok "sh -n $f"; else fail "sh -n $f"; fi
 done
@@ -41,7 +41,7 @@ if awk '
     /^type lifeline_arm / {life=NR}
     /^type safety_preflight / {safe=NR}
     /^cpu_gov_set performance / {boost=NR}
-    /^sh .*stop.sh --stale / {stop=NR}
+    /^sh .*stop\.sh" --stale / {stop=NR}
     /^storage_mount / {mount=NR}
     /^    weread_bugly_prune$/ {prep=NR}
     /^FRAMEWORK_AFTER_SAVE=boot_notice$/ {notice=NR}
@@ -54,6 +54,24 @@ if awk '
 else
     fail "cold boot safety order"
 fi
+
+if awk '/^net_start$/ {net=NR} /reading_wifi_tick boot/ {wifi=NR}
+    /^after_boot &/ {ab=NR} END {exit !(net && net<wifi && wifi<ab)}' "$boot/veradroid.sh"; then
+    ok "Wi-Fi policy runs immediately after network setup"
+else fail "early Wi-Fi"; fi
+
+if ( MODEL_SUB=pw4; . "$boot/lib/settings.sh"; . "$boot/mini-config.conf"
+     [ "$(kindle_ui_mode)" = keep ] && [ "$(KINDLE_UI=stop kindle_ui_mode)" = stop ] ) &&
+    awk '/^input_stop$/ {input=NR} /^display_stop$/ {display=NR}
+         /^freezer_cleanup$/ {freezer=NR} /^zram_restore$/ {mem=NR}
+         /^    framework_start$/ {ui=NR} /^sys_holders_kill$/ {holders=NR}
+         /^storage_umount$/ {storage=NR} /userstore_check stop/ {check=NR}
+         /usbrelease_guard/ {usb=NR}
+         /^[[:space:]]*sync([[:space:]]|$)/ {dup=1}
+         END {exit !(!dup && input && input<display && display<freezer && freezer<mem &&
+             mem<ui && ui<holders && holders<storage && storage<check && check<usb)}' "$boot/stop.sh"; then
+    ok "warm PW4 framework, full Android teardown, storage and USB checks"
+else fail "stop order or duplicate sync"; fi
 
 # 2. usbrelease_is_vd_cmd classifier includes v6.2 binaries and protects Kindle daemons
 # shellcheck source=/dev/null

@@ -46,7 +46,7 @@ cp "$OV/boot/veradroid.sh" "$OV/boot/stop.sh" "$OV/boot/appprofiles.conf" \
 cp "$OV/boot/lib/"*.sh "$T/pack/host-stage/host/boot/lib/"
 
 # Overlay latest v6.2 host boot configs & scripts
-for f in veradroid.sh appprofiles.conf mini-config.conf; do
+for f in veradroid.sh stop.sh appprofiles.conf mini-config.conf; do
     [ -f "$MINI/host/boot/$f" ] && cp "$MINI/host/boot/$f" "$T/pack/host-stage/host/boot/$f"
 done
 for f in settings.sh afterboot.sh watchdog.sh memory.sh lifeline.sh usbrelease.sh safety.sh; do

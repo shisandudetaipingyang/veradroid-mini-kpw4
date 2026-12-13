@@ -142,7 +142,12 @@ model_sub() {
     echo "$_ms"
 }
 # Kindle 界面这次怎么处置：keep / freeze / stop（旧值 normal = keep，nofw = stop）
+pw4_warm_return() {
+    [ "${MODEL_SUB:-}" = pw4 ] && [ "${SINGLE_APP:-}" = com.tencent.weread.eink ] &&
+        [ "${KINDLE_UI:-auto}" = auto ] && [ "${PW4_KEEP_FRAMEWORK:-0}" = 1 ]
+}
 kindle_ui_mode() {
+    if pw4_warm_return; then echo keep; return 0; fi
     case "${KINDLE_UI:-auto}" in
         keep|normal|pause) echo keep ;;
         freeze) echo freeze ;;
@@ -208,6 +213,7 @@ settings_migrate_idle() {
     return 0
 }
 settings_load() {
+    _settings_serial=$(( ${_settings_serial:-0} + 1 ))
     settings_migrate_idle
     settings_defaults
     # 512 MB 及以下机型默认启用单页共享缓冲 + RGB565 窗口缓冲（立省 16–30 MB 显存），机型文件与 settings.conf 仍可覆盖
@@ -252,8 +258,9 @@ settings_load() {
     for k in KFB_CONTRAST KFB_DITHER KFB_FLASH KFB_INVERT KFB_LIGHTF KFB_DARKEN KFB_MODE KFB_SETTLE KFB_HOLD KFB_SMOOTH KFB_NEWWIN KFB_SCROLLDELAY KFB_SCROLLSTYLE KFB_SCROLLWFM KFB_ANIM_MODE KFB_ANIM_DIR KFB_ANIM_STEPS KFB_ANIM_MIN; do eval "GLOB_$k=\$$k"; done
     _am=; _as=
     if [ -f "$SYS/settings.app" ]; then
-        _am=$(sed -n 's/^KFB_MODE=//p' "$SYS/settings.app" 2>/dev/null)
-        _as=$(sed -n 's/^KFB_SMOOTH=//p' "$SYS/settings.app" 2>/dev/null)
+        while IFS='=' read -r _key _value; do
+            case "$_key" in KFB_MODE) _am=$_value ;; KFB_SMOOTH) _as=$_value ;; esac
+        done < "$SYS/settings.app"
         if [ -n "$_as" ]; then
             for k in $SMOOTH_KEYS; do eval "$k=\$RAW_$k"; done
             . "$SYS/settings.app"
@@ -281,7 +288,8 @@ settings_load() {
         lowmem && RETURN_MODE=off
     fi
     # Kindle framework stopped: freezing Android and restarting the framework next to it would put both back in memory.
-    [ "$(kindle_ui_mode)" = stop ] && RETURN_MODE=off
+    # Preserve full teardown for PW4 auto mode even with old saved freeze defaults.
+    if pw4_warm_return || [ "$(kindle_ui_mode)" = stop ]; then RETURN_MODE=off; fi
     # 3.0 内核没有 PID 命名空间，也没有 freezer（冻结只能逐个发 SIGSTOP）：非单应用模式返回 Kindle 一律完全退出；
     # VeraDroid Mini（512 MB+ 单应用模式）允许使用信号冻结（fz_signal）实现 0.3s 冻结 / 0.13s 秒恢复。
     if ! single_app_active && [ ! -e /proc/self/ns/pid ] && [ "$RETURN_MODE" != off ]; then RETURN_MODE=off; RETURN_MODE_FORCED=hostns; fi
@@ -470,11 +478,15 @@ dns_apply() {
         aliyun|ali|tencent|dnspod|google) ;;
         *)
             if [ -s $X/hostnet ]; then
-                d1=$(sed -n "s/^dns=//p" $X/hostnet | sed -n 1p); d2=$(sed -n "s/^dns=//p" $X/hostnet | sed -n 2p)
+                d1=; d2=
+                while IFS='=' read -r _dns_key _dns_value; do
+                    [ "$_dns_key" = dns ] || continue
+                    if [ -z "$d1" ]; then d1=$_dns_value; else d2=$_dns_value; break; fi
+                done < "$X/hostnet"
                 [ -n "$d1" ] || return 0
             fi ;;
     esac
-    pid=$(cat $W/pid 2>/dev/null)   # 以前读 $X/pid（从来没人写），DNS 选择一直没生效
+    read -r pid 2>/dev/null < "$W/pid" || return 0   # 以前读 $X/pid（从来没人写），DNS 选择一直没生效
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
     P=$pid
     nid=$(vd_timeout 15 $(vd_in) /system/bin/sh -c "
@@ -505,7 +517,7 @@ epd_pwrdown_lines() {
     _pd=${KFB_PWRDOWN:-1500}
     case "$_pd" in ''|*[!0-9]*) _pd=1500 ;; esac
     [ "${#_pd}" -gt 4 ] || [ "$_pd" -gt 5000 ] && _pd=5000
-    _pk=$(cat "$W/appprof.pkg" 2>/dev/null)
+    read -r _pk 2>/dev/null < "$W/appprof.pkg" || _pk=
     case "$_pk" in
         home) _pd=0 ;;
         '') single_app_active || _pd=0 ;;

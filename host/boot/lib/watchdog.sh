@@ -556,10 +556,26 @@ turbo_bg_trim_tick() {
     fi
     memory_pressure || { WD_TRIM_SINCE=0; return 0; }
     pidof com.tencent.weread.eink >/dev/null 2>&1 || { WD_TRIM_SINCE=0; return 0; }
-    if ! pidof com.veradroid.ime >/dev/null 2>&1; then
+    # Host and guest share PIDs on PW4. Refuse missing/ambiguous samples.
+    _tt_pid=$(pidof com.veradroid.ime 2>/dev/null) || _tt_pid=
+    case "$_tt_pid" in ''|*[!0-9]*) WD_TRIM_SINCE=0; return 0 ;; esac
+    if [ "$_tt_pid" != "${WD_TRIM_PID:-}" ]; then
+        WD_TRIM_PID=$_tt_pid WD_TRIM_RSS=0 WD_TRIM_SINCE=0
+    fi
+    _tt_rss=0
+    while read -r _tt_key _tt_val _tt_unit; do
+        [ "$_tt_key" = VmRSS: ] || continue
+        case "$_tt_val" in ''|*[!0-9]*) break ;; esac
+        [ "$_tt_unit" = kB ] && _tt_rss=$_tt_val
+        break
+    done 2>/dev/null < "${VD_TEST_PROC:-/proc}/$_tt_pid/status" || :
+    # Require >28 MiB and at least 2 MiB of growth after a successful trim.
+    if [ "$_tt_rss" -le 28672 ] || [ "$_tt_rss" -lt $(( ${WD_TRIM_RSS:-0} + 2048 )) ]; then
         WD_TRIM_SINCE=0
         return 0
     fi
+    if [ "${WD_TRIM_SINCE:-0}" -le 0 ]; then WD_TRIM_SINCE=$_tt_now; return 0; fi
+    [ $((_tt_now - WD_TRIM_SINCE)) -ge 30 ] || return 0
     _tt_win=$(adb_sh_t 5 'dumpsys window windows 2>/dev/null | grep -E "mCurrentFocus=|mFocusedApp="; dumpsys input_method 2>/dev/null | grep "mInputShown="' 2>/dev/null)
     case "$_tt_win" in
         *com.tencent.weread.eink*)
@@ -572,15 +588,12 @@ turbo_bg_trim_tick() {
             WD_TRIM_SINCE=0
             return 0 ;;
     esac
-    if [ "${WD_TRIM_SINCE:-0}" -le 0 ] 2>/dev/null; then
-        WD_TRIM_SINCE=$_tt_now
-        return 0
-    fi
-    if [ $((_tt_now - WD_TRIM_SINCE)) -ge 30 ]; then
-        adb_sh_t 10 'am send-trim-memory com.veradroid.ime RUNNING_LOW' >/dev/null 2>&1 || true
-        WD_TRIM_LAST=$_tt_now
-        WD_TRIM_SINCE=0
-        t "[turbo] trimmed VeraIME (RUNNING_LOW)"
+    WD_TRIM_SINCE=0
+    [ "$(pidof com.veradroid.ime 2>/dev/null)" = "$_tt_pid" ] || return 0
+    WD_TRIM_LAST=$_tt_now
+    if adb_sh_t 10 'am send-trim-memory com.veradroid.ime RUNNING_LOW' >/dev/null 2>&1; then
+        WD_TRIM_RSS=$_tt_rss
+        t "[turbo] trimmed VeraIME (RUNNING_LOW) rss=${_tt_rss}kB"
     fi
     return 0
 }
@@ -589,8 +602,9 @@ reading_wifi_tick() {
     # Keep auto mode responsive between chapters without changing saved preferences.
     if [ "${MODEL_SUB:-}" = pw4 ] && [ "${SINGLE_APP:-}" = com.tencent.weread.eink ] &&
        [ "${WIFI_PS:-auto}" = auto ] && [ "${SINGLE_APP_AUTOWIFI:-0}" != 1 ] &&
-       [ -f "$W/single_app.started" ]; then
-        if [ -f "$X/ctl/sleep" ] || [ -f "$W/saver_nofreeze" ] || [ -f "$W/idlefz" ]; then
+       { [ -f "$W/single_app.started" ] || [ "${1:-}" = boot ] || [ "${1:-}" = dispatch ] || [ -f "$W/splash.on" ]; }; then
+        if { [ -f "$X/ctl/sleep" ] && [ "${1:-}" != boot ] && [ ! -f "$W/splash.on" ]; } ||
+           [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/saver_nofreeze" ] || [ -f "$W/idlefz" ]; then
             type wifi_ps_restore >/dev/null 2>&1 && wifi_ps_restore
         else
             WIFI_PS=off wifi_ps_tick
