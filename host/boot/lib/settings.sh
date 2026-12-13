@@ -269,10 +269,7 @@ settings_load() {
     fi
     # Re-apply PW4 timing limits after settings.app; leave custom and HD alone.
     case "${MODEL_SUB:-}:$KFB_SMOOTH" in
-        pw4:5)
-            # Override legacy zero timings after the app profile is sourced.
-            KFB_HOLD=24
-            KFB_SETTLE=18 ;;
+        pw4:5) pw4_du4_timing ;;
         pw4:1|pw4:2|pw4:4)
             KFB_HOLD=0
             [ "${KFB_SETTLE:-99}" -le 8 ] 2>/dev/null || KFB_SETTLE=8 ;;
@@ -293,6 +290,11 @@ settings_load() {
 # 统一 5 档刷新模式（KFB_SMOOTH）映射到 legacy 显示桥参数（0 = 自定义，保持用户手动项）
 # smooth_apply 会改的键（settings_load 用它们在应用有自己的档位时退回展开前的原值）
 SMOOTH_KEYS="KFB_PACE KFB_HOLD KFB_CLEAN KFB_REAGL_MIN KFB_MODE KFB_SETTLE KFB_SCROLLWFM KFB_SCROLLDU KFB_SCROLLDELAY KFB_GCN"
+# Used both during preset expansion and after legacy zero-valued app overrides.
+pw4_du4_timing() {
+    KFB_HOLD=24
+    KFB_SETTLE=18
+}
 smooth_apply() {
     case "$KFB_SMOOTH" in
         1) KFB_MODE=2; KFB_HOLD=0;  KFB_SETTLE=25; KFB_SCROLLWFM=0 ;;
@@ -304,7 +306,7 @@ smooth_apply() {
         *) KFB_SMOOTH=0 ;;
     esac
     case "${MODEL_SUB:-}:$KFB_SMOOTH" in
-        pw4:5) KFB_HOLD=24; KFB_SETTLE=18 ;;
+        pw4:5) pw4_du4_timing ;;
         pw4:1|pw4:2|pw4:4) KFB_HOLD=0; KFB_SETTLE=8 ;;
     esac
 }

@@ -61,61 +61,87 @@ heap_fix() {
     [ -f "$f" ] || return 0
     mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
     _hf_kv=""
-    _prop() {
-        _hf_kv="${_hf_kv}${1}=${2}
-"
-    }
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         set -- $(heap_values); hg=$1; hs=$2
         _hs_start=${HEAP_START:-24m}
-        _prop dalvik.vm.heapstartsize "$_hs_start"
-        _prop dalvik.vm.heapgrowthlimit $hg
-        _prop dalvik.vm.heapsize $hs
-        _prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
-        _prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
-        _prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
-        _prop dalvik.vm.dex2oat-threads 1
-        _prop dalvik.vm.image-dex2oat-threads 1
-        [ "${ART_ISA_A9:-1}" = 1 ] && { _prop dalvik.vm.isa.arm.variant cortex-a9; _prop dalvik.vm.isa.arm.features default; }
-        [ "${ART_NORELOCATE:-0}" = 1 ] && _prop dalvik.vm.extra-opts -Xnorelocate
-        _prop dalvik.vm.heaptargetutilization 0.75
-        _prop ro.config.low_ram true
-        _prop ro.config.max_starting_bg ${MAX_STARTING_BG:-2}
-        _prop ro.sys.fw.bg_apps_limit 2
+        _heap_prop dalvik.vm.heapstartsize "$_hs_start"
+        _heap_prop dalvik.vm.heapgrowthlimit $hg
+        _heap_prop dalvik.vm.heapsize $hs
+        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
+        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
+        _heap_prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
+        _heap_prop dalvik.vm.dex2oat-threads 1
+        _heap_prop dalvik.vm.image-dex2oat-threads 1
+        [ "${ART_ISA_A9:-1}" = 1 ] && { _heap_prop dalvik.vm.isa.arm.variant cortex-a9; _heap_prop dalvik.vm.isa.arm.features default; }
+        [ "${ART_NORELOCATE:-0}" = 1 ] && _heap_prop dalvik.vm.extra-opts -Xnorelocate
+        _heap_prop dalvik.vm.heaptargetutilization 0.75
+        _heap_prop ro.config.low_ram true
+        _heap_prop ro.config.max_starting_bg ${MAX_STARTING_BG:-2}
+        _heap_prop ro.sys.fw.bg_apps_limit 2
         # 关掉 userdebug 镜像的 StrictMode 调试报告，避免慢盘开机卡死主线程。
-        _prop persist.sys.strictmode.disable true
-        [ "${COMPILE_BIG_LOW:-on}" = off ] || _prop pm.dexopt.first-boot verify-at-runtime
+        _heap_prop persist.sys.strictmode.disable true
+        [ "${COMPILE_BIG_LOW:-on}" = off ] || _heap_prop pm.dexopt.first-boot verify-at-runtime
         t "low ram ${mt}kB: heap ${_hs_start}/$hg/$hs + ro.config.low_ram=true"
     else
         if grep -q '^dalvik.vm.heapgrowthlimit=128m$' "$f"; then
-            _prop dalvik.vm.heapgrowthlimit 256m
-            _prop dalvik.vm.heapsize 512m
+            _heap_prop dalvik.vm.heapgrowthlimit 256m
+            _heap_prop dalvik.vm.heapsize 512m
             t "heap limit raised to 256m/512m (was 128m)"
         fi
     fi
     if type single_app_active >/dev/null 2>&1 && single_app_active; then
-        _prop ro.logd.size 16K
-        _prop debug.sf.nobootanimation 1
+        _heap_prop ro.logd.size 16K
+        _heap_prop debug.sf.nobootanimation 1
     fi
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
-        _prop dalvik.vm.jitmaxsize ${JIT_MAXSIZE:-8m}
-        _prop debug.hwui.render_dirty_regions true
-        _prop ro.hwui.texture_cache_size 16
-        _prop ro.hwui.layer_cache_size 10
-        _prop ro.hwui.shape_cache_size 2
+        _heap_prop dalvik.vm.jitmaxsize ${JIT_MAXSIZE:-8m}
     else
-        _prop dalvik.vm.jitmaxsize 8m
-        _prop ro.hwui.texture_cache_size 24
-        _prop ro.hwui.layer_cache_size 16
+        _heap_prop dalvik.vm.jitmaxsize 8m
     fi
-    _prop dalvik.vm.usejit true
-    _prop dalvik.vm.usejitprofiles true
-    _prop dalvik.vm.jitthreshold 1500
-    _prop ro.hwui.r_buffer_cache_size 2
-    _prop ro.hwui.path_cache_size 4
-    _prop ro.hwui.gradient_cache_size 1
-    _prop ro.hwui.drop_shadow_cache_size 2
-    _prop persist.sys.scrollingcache 3
+    _heap_prop dalvik.vm.usejit true
+    _heap_prop dalvik.vm.usejitprofiles true
+    _heap_prop dalvik.vm.jitthreshold 1500
+    _heap_prop persist.sys.scrollingcache 3
+    _heap_props_write || t "[turbo] ART property write failed"
+    model_prop_fix "$f"
+}
+
+# Model props can reset dirty regions and caches. Finish before zygote starts.
+reading_hwui_apply() {
+    f=$R/system/build.prop
+    [ -f "$f" ] || return 0
+    _hf_kv=""
+    mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+    if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
+        _heap_prop debug.hwui.render_dirty_regions true
+        _heap_prop ro.hwui.texture_cache_size 16
+        _heap_prop ro.hwui.layer_cache_size 10
+        _heap_prop ro.hwui.shape_cache_size 2
+        _heap_prop ro.hwui.text_small_cache_width 1024
+        _heap_prop ro.hwui.text_small_cache_height 512
+        _heap_prop ro.hwui.text_large_cache_width 2048
+        _heap_prop ro.hwui.text_large_cache_height 1024
+    else
+        _heap_prop ro.hwui.texture_cache_size 24
+        _heap_prop ro.hwui.layer_cache_size 16
+    fi
+    _heap_prop ro.hwui.r_buffer_cache_size 2
+    _heap_prop ro.hwui.path_cache_size 4
+    _heap_prop ro.hwui.gradient_cache_size 1
+    _heap_prop ro.hwui.drop_shadow_cache_size 2
+    if _heap_props_write; then
+        t "[turbo] reading HWUI props applied after model defaults"
+    else
+        t "[turbo] HWUI property write failed"
+    fi
+}
+
+_heap_prop() {
+    _hf_kv="${_hf_kv}${1}=${2}
+"
+}
+
+_heap_props_write() {
     # Single-pass awk rewrite of build.prop (replaces ~22 grep + sed -i forks on eMMC).
     if [ -n "$_hf_kv" ]; then
         awk -v kv="$_hf_kv" '
@@ -134,7 +160,7 @@ heap_fix() {
             p = index($0, "=")
             if (p > 1) {
                 k = substr($0, 1, p - 1)
-                if (k in val) { print k "=" val[k]; seen[k] = 1; next }
+                if (k in val) { if (!seen[k]++) print k "=" val[k]; next }
             }
             print
         }
@@ -143,10 +169,8 @@ heap_fix() {
                 k = order[i]
                 if (!seen[k]) print k "=" val[k]
             }
-        }' "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" || rm -f "$f.tmp"
+        }' "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" || { rm -f "$f.tmp"; return 1; }
     fi
-    t "[turbo] ART JIT + slim HWUI props applied"
-    model_prop_fix "$f"
 }
 
 # /proc/PID/stat field 19. BusyBox renice without -n sets an absolute nice.
@@ -480,6 +504,53 @@ cpu_gov_restore() {
     rm -f $W/cpu_gov.state
     t "cpu_gov restored -> $prev"
 }
+# Kindle shares these IPv4 defaults. Save only changed values and respect
+# later changes by the host. Keep DNS selection in dns_apply.
+reading_tcp_on() {
+    case "${MODEL_SUB:-}:${SINGLE_APP:-}" in
+        pw4:com.tencent.weread.eink|pw4:com.tencent.weread) ;;
+        *) return 0 ;;
+    esac
+    _rt_dir=/proc/sys/net/ipv4
+    for _rt_key in tcp_fastopen tcp_low_latency tcp_tw_reuse tcp_keepalive_time; do
+        _rt_file=$_rt_dir/$_rt_key
+        _rt_state=$W/reading.$_rt_key
+        [ -w "$_rt_file" ] && [ ! -f "$_rt_state" ] || continue
+        read -r _rt_old < "$_rt_file" || continue
+        case "$_rt_old" in ''|*[!0-9]*) continue ;; esac
+        case "$_rt_key" in
+            tcp_fastopen) _rt_new=$((_rt_old | 1)) ;;
+            tcp_low_latency) _rt_new=1 ;;
+            tcp_tw_reuse)
+                [ "$_rt_old" = 0 ] && [ -r "$_rt_dir/tcp_timestamps" ] || continue
+                read -r _rt_ts < "$_rt_dir/tcp_timestamps" && [ "$_rt_ts" = 1 ] || continue
+                _rt_new=1 ;;
+            tcp_keepalive_time)
+                [ "$_rt_old" -gt 300 ] || continue
+                _rt_new=300 ;;
+        esac
+        [ "$_rt_new" != "$_rt_old" ] || continue
+        echo "$_rt_old $_rt_new" > "$_rt_state" || continue
+        echo "$_rt_new" > "$_rt_file" 2>/dev/null || rm -f "$_rt_state"
+    done
+    return 0
+}
+
+reading_tcp_restore() {
+    for _rt_key in tcp_fastopen tcp_low_latency tcp_tw_reuse tcp_keepalive_time; do
+        _rt_file=/proc/sys/net/ipv4/$_rt_key
+        _rt_state=$W/reading.$_rt_key
+        [ -f "$_rt_state" ] && [ -w "$_rt_file" ] || continue
+        read -r _rt_old _rt_new < "$_rt_state" || continue
+        read -r _rt_cur < "$_rt_file" || continue
+        if [ "$_rt_cur" = "$_rt_new" ]; then
+            echo "$_rt_old" > "$_rt_file" 2>/dev/null || continue
+        fi
+        rm -f "$_rt_state"
+    done
+    return 0
+}
+
 # Pillar 4: Responsive CPU Governor Boost (ondemand / interactive).
 # Saves original values once to $W/cpu_gov_tune.orig and restores on stop.sh.
 cpu_gov_tune_on() {
@@ -492,7 +563,7 @@ cpu_gov_tune_on() {
     [ -n "$_cgt_gov" ] || return 0
     case "$_cgt_gov" in
         ondemand)
-            _cgt_kvs="up_threshold:55 sampling_down_factor:4 io_is_busy:1" ;;
+            _cgt_kvs="up_threshold:35 sampling_down_factor:8 sampling_rate:20000 io_is_busy:1" ;;
         interactive)
             _cgt_kvs="go_hispeed_load:60 min_sample_time:80000 timer_rate:20000" ;;
         *)
@@ -505,16 +576,15 @@ cpu_gov_tune_on() {
         [ -d "$_cgt_d" ] && { _cgt_dir=$_cgt_d; break; }
     done
     [ -n "$_cgt_dir" ] || return 0
-    _cgt_save=0
-    [ -f "$W/cpu_gov_tune.orig" ] || _cgt_save=1
     _cgt_applied=""
     for _cgt_kv in $_cgt_kvs; do
         _cgt_k=${_cgt_kv%%:*}; _cgt_v=${_cgt_kv#*:}
         _cgt_f="$_cgt_dir/$_cgt_k"
         [ -w "$_cgt_f" ] || continue
-        if [ "$_cgt_save" = 1 ]; then
-            _cgt_old=$(cat "$_cgt_f" 2>/dev/null | head -n 1)
-            [ -n "$_cgt_old" ] && printf '%s %s\n' "$_cgt_f" "$_cgt_old" >> "$W/cpu_gov_tune.orig" 2>/dev/null || true
+        if ! grep -qF "$_cgt_f " "$W/cpu_gov_tune.orig" 2>/dev/null; then
+            read -r _cgt_old < "$_cgt_f" || continue
+            [ -n "$_cgt_old" ] || continue
+            printf '%s %s\n' "$_cgt_f" "$_cgt_old" >> "$W/cpu_gov_tune.orig" 2>/dev/null || continue
         fi
         if echo "$_cgt_v" > "$_cgt_f" 2>/dev/null; then
             _cgt_applied="${_cgt_applied:+$_cgt_applied }$_cgt_k=$_cgt_v"
@@ -729,6 +799,7 @@ tune_restore() {
         cat $W/vm.$k.state > /proc/sys/vm/$k 2>/dev/null
         rm -f $W/vm.$k.state
     done
+    reading_tcp_restore
     cpu_gov_tune_restore 2>/dev/null || true
     cfs_tune_restore 2>/dev/null || true
     if [ -f $W/cpu_gov_run.state ]; then

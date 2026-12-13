@@ -408,6 +408,60 @@ grep -q 'keep VeraIME warm on 512MB' "$_V44_HS/lib/afterboot.sh" && ok "v4.5: Ve
 _lib=$_V44_HS/lib
 if (
     set +u
+    . "$_lib/afterboot.sh"
+    t() { :; }
+    SYS=$TMPROOT/bugly
+    SINGLE_APP=com.tencent.weread.eink
+    db=$SYS/data/data/$SINGLE_APP/databases
+    mkdir -p "$db" || exit 1
+    echo keep > "$db/books.db"
+    ln -s books.db "$db/bugly_db_link" || exit 1
+    echo small > "$db/bugly_db_"
+    weread_bugly_prune
+    [ -f "$db/bugly_db_" ] || exit 1
+    dd if=/dev/zero of="$db/bugly_db_" bs=1024 count=600 2>/dev/null || exit 1
+    echo journal > "$db/bugly_db_-journal"
+    weread_bugly_prune
+    [ ! -f "$db/bugly_db_" ] && [ ! -f "$db/bugly_db_-journal" ] &&
+        [ -L "$db/bugly_db_link" ] && [ "$(cat "$db/books.db")" = keep ]
+); then ok "cold Bugly cleanup preserves small files, links and books"; else notok "Bugly cleanup"; fi
+
+if (
+    W=$TMPROOT/reading
+    R=$W/rootfs
+    cpu=$W/cpu
+    gov=$cpu/cpufreq/ondemand
+    mkdir -p "$R/system" "$gov" "$cpu/cpu0/cpufreq" "$W/net" || exit 1
+    sed -e "s|/proc/meminfo|$W/meminfo|g" -e "s|/sys/devices/system/cpu|$cpu|g" \
+        -e "s|/proc/sys/net/ipv4|$W/net|g" "$_lib/memory.sh" > "$W/memory.sh" || exit 1
+    . "$W/memory.sh"
+    t() { :; }
+    echo 'MemTotal: 514048 kB' > "$W/meminfo"
+    prop=$R/system/build.prop
+    printf '%s\n' debug.hwui.render_dirty_regions=false ro.hwui.texture_cache_size=12 other=keep > "$prop"
+    reading_hwui_apply
+    grep -qx 'debug.hwui.render_dirty_regions=true' "$prop" &&
+        grep -qx 'ro.hwui.texture_cache_size=16' "$prop" &&
+        grep -qx 'ro.hwui.text_large_cache_width=2048' "$prop" &&
+        grep -qx other=keep "$prop" || exit 1
+    echo ondemand > "$cpu/cpu0/cpufreq/scaling_governor"
+    for knob in up_threshold sampling_down_factor sampling_rate io_is_busy; do echo 9 > "$gov/$knob"; done
+    cpu_gov_tune_on
+    [ "$(cat "$gov/up_threshold")/$(cat "$gov/sampling_down_factor")/$(cat "$gov/sampling_rate")/$(cat "$gov/io_is_busy")" = 35/8/20000/1 ] || exit 1
+    cpu_gov_tune_restore
+    [ "$(cat "$gov/up_threshold")" = 9 ] || exit 1
+    MODEL_SUB=pw4 SINGLE_APP=com.tencent.weread.eink
+    echo 2 > "$W/net/tcp_fastopen"
+    echo 7200 > "$W/net/tcp_keepalive_time"
+    echo 0 > "$W/net/tcp_tw_reuse"
+    reading_tcp_on
+    [ "$(cat "$W/net/tcp_fastopen")/$(cat "$W/net/tcp_keepalive_time")/$(cat "$W/net/tcp_tw_reuse")" = 3/300/0 ] || exit 1
+    reading_tcp_restore
+    [ "$(cat "$W/net/tcp_fastopen")/$(cat "$W/net/tcp_keepalive_time")" = 2/7200 ]
+); then ok "PW4 HWUI, ondemand and reversible TCP tuning"; else notok "PW4 reading tuning"; fi
+
+if (
+    set +u
     . "$_lib/settings.sh"
     SYS=$TMPROOT/display; VD=$SYS
     mkdir -p "$SYS"
@@ -419,6 +473,17 @@ if (
     lowmem() { return 0; }
     kindle_ui_mode() { echo stop; }
     single_app_active() { return 0; }
+    mkdir -p "$VD/boot"
+    cp "$_V44_HS/mini-config.conf" "$VD/boot/" || exit 1
+    . "$VD/boot/mini-config.conf"
+    [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 650:24:18:180 ] || exit 1
+    for pkg in com.tencent.weread.eink com.tencent.weread; do
+        awk -v pkg="$pkg" '$1==pkg {print $2}' "$_V44_HS/appprofiles.conf" | tr ';' '\n' > "$SYS/settings.app"
+        grep -qx KFB_HOLD=24 "$SYS/settings.app" && grep -qx KFB_SETTLE=18 "$SYS/settings.app" || exit 1
+        settings_load
+        [ "$KFB_MODE:$KFB_FLASH:$KFB_DARKEN:$KFB_CONTRAST:$KFB_SCROLLDELAY" = 4:12:1:1.5:180 ] || exit 1
+        [ "$OEC_TOAST:$OEC_DLGBORDER:$OEC_SMOOTH" = 1:1:1 ] || exit 1
+    done
     printf '%s\n' KFB_SMOOTH=5 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
     settings_load
     [ "$KFB_HOLD:$KFB_SETTLE" = 24:18 ] || exit 1
@@ -524,9 +589,6 @@ if (
         awk '/single_app_boot \|\| true/{launched=1} launched && /cpu_gov_restore force/{ok=1} END{exit !ok}' "$_lib/afterboot.sh"
 ); then ok "hold performance through dispatch with 150s cap"; else notok "boot governor"; fi
 grep -q 'single_app_protect 2>/dev/null' "$_V44_HS/lib/watchdog.sh" && ok "v4.5: watchdog continuously protects WeRead+:seg" || notok "v4.5: watchdog continuously protects WeRead+:seg"
-if [ -f "$_V44_HS/appprofiles.conf" ]; then
-    grep -q '^com\.tencent\.weread\.eink KFB_SMOOTH=5;KFB_FLASH=8;KFB_DARKEN=1;KFB_CONTRAST=1\.5;' "$_V44_HS/appprofiles.conf" && ok "v4.5: WeRead fast dark DU4 profile" || notok "v4.5: WeRead fast dark DU4 profile"
-fi
 grep -q 'KFB_ADAPTIVE=0' "$_V44_HS/lib/settings.sh" && ok "v4.6: KFB_ADAPTIVE defaults to 0 (opt-in until real-device A/B)" || notok "v4.6: KFB_ADAPTIVE defaults to 0 (opt-in until real-device A/B)"
 grep -q 'epd_send ADAPTIVE' "$_V44_HS/lib/settings.sh" && ok "v4.6: settings_apply sends ADAPTIVE to epd.fifo" || notok "v4.6: settings_apply sends ADAPTIVE to epd.fifo"
 if grep -q 'grep -A2 "disabledComponents:"' "$_V44_HS/lib/afterboot.sh"; then

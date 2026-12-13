@@ -10,10 +10,26 @@ ok()   { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$1"; }
 
 # 1. POSIX sh syntax check on modified host scripts
-for f in host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh \
+for f in host/boot/veradroid.sh host/boot/mini-config.conf host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh \
          host/boot/lib/memory.sh host/boot/lib/settings.sh; do
     if sh -n "$HERE/$f"; then ok "sh -n $f"; else fail "sh -n $f"; fi
 done
+
+boot=$HERE/host/boot
+if awk '/^props_apply$/ {model=NR} /^reading_hwui_apply$/ {hwui=NR}
+        /^net_setup$/ {net=NR} END {exit !(model && model<hwui && hwui<net)}' "$boot/veradroid.sh"; then
+    ok "HWUI overrides model props before container setup"
+else
+    fail "HWUI boot order"
+fi
+if grep -qx 'KFB_SMOOTH=2' "$boot/mini-config.conf" &&
+   grep -qx 'KFB_DARKEN=1' "$boot/mini-config.conf" &&
+   grep -Eq '^APP_COMPILE=(off|auto)$' "$boot/mini-config.conf" &&
+   grep -qx 'BOOST_MS=650' "$boot/mini-config.conf"; then
+    ok "Mini packer defaults and 650 ms boost"
+else
+    fail "Mini packer defaults or boost"
+fi
 
 # 2. usbrelease_is_vd_cmd classifier includes v6.2 binaries and protects Kindle daemons
 # shellcheck source=/dev/null

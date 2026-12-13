@@ -169,6 +169,7 @@ do_exit() {
         type appprof_density_reset >/dev/null 2>&1 && appprof_density_reset
         if android_freeze; then
             touch $W/frozen
+            reading_tcp_restore
             cpu_gov_tune_restore 2>/dev/null || true
             cpu_gov_restore force 2>/dev/null || true   # android_freeze 切到 powersave 是给屏保用的；回到 Kindle 界面要恢复原来的调速器
             input_release

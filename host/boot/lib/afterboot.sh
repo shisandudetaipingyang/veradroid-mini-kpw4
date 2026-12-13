@@ -247,8 +247,12 @@ single_app_cache_prune() {
         fi
     done
     [ "$_scp_n" -gt 0 ] && t "[single-app] pruned $_scp_n stale log/tmp files for $SINGLE_APP"
-    # Include suffixed databases and WALs. Direct Java launch may have won the race.
-    _scp_db=$_scp_base/databases
+    return 0
+}
+
+# Cold boot only, before Android init. Never unlink a live SQLite journal.
+weread_bugly_prune() {
+    _scp_db=$SYS/data/data/$SINGLE_APP/databases
     if [ "$SINGLE_APP" = com.tencent.weread.eink ] && [ -d "$_scp_db" ] && [ ! -L "$_scp_db" ]; then
         set --
         for _scp_file in "$_scp_db"/bugly_db_*; do
@@ -257,8 +261,6 @@ single_app_cache_prune() {
         [ "$#" -gt 0 ] || return 0
         _scp_bkb=$(du -k "$@" 2>/dev/null | awk '{n+=$1} END{print n+0}')
         if [ "${_scp_bkb:-0}" -gt 512 ] 2>/dev/null; then
-            pidof "$SINGLE_APP" "${SINGLE_APP}:seg" >/dev/null 2>&1 && return 0
-            [ "$?" = 1 ] || return 0
             rm -f "$@" 2>/dev/null || return 0
             t "[single-app] pruned bloated bugly_db_* (${_scp_bkb}kB) for $SINGLE_APP"
         fi
@@ -322,7 +324,7 @@ weread_cache_guard() {
 }
 
 # WeRead tmpfs telemetry/log/code_cache zero-eMMC-write: mount small capped tmpfs on
-# files/xlog (8m) and existing files/tlog, files/bugly, files/beacon, files/mars, code_cache (2m each)
+# files/xlog (8m) and existing files/tlog, files/bugly, app_bugly, files/beacon, files/mars, code_cache (2m each)
 # so continuous telemetry/log writes stay in RAM and never stall slow Kindle eMMC.
 # Never touches databases, shared_prefs, or downloaded books.
 weread_xlog_tmpfs() {
@@ -355,7 +357,7 @@ weread_xlog_tmpfs() {
         _wx_in_ns=1
     fi
     _wx_done=""
-    for _wx_spec in files/xlog:8m files/tlog:2m files/bugly:2m files/beacon:2m files/mars:2m code_cache:2m; do
+    for _wx_spec in files/xlog:8m files/tlog:2m files/bugly:2m app_bugly:2m files/beacon:2m files/mars:2m code_cache:2m; do
         _wx_rel=${_wx_spec%%:*}; _wx_sz=${_wx_spec#*:}
         _wx_dir="$_wx_host/$_wx_rel"
         _wx_mp="/data/data/com.tencent.weread.eink/$_wx_rel"
@@ -498,6 +500,8 @@ single_app_boot() {
     [ -f "$VD/boot/lib/appprof.sh" ] && . "$VD/boot/lib/appprof.sh"
     if [ "$_sa_up" = 1 ] && type appprof_fg >/dev/null 2>&1; then
         appprof_fg "$SINGLE_APP" || true
+        # The final HOLD/scroll push must see the foreground profile.
+        [ ! -f "$SYS/settings.app" ] || settings_load
         t "[single-app] applied display profile for $SINGLE_APP"
     fi
     t "[single-app] dispatch $SINGLE_APP (up=$_sa_up)"
@@ -1029,6 +1033,7 @@ RDME
             fi' >/dev/null 2>&1 || _ab_retry=1
     fi
     # 可选 DNS：先于 single_app_boot 应用到 netd，避免微信读书冷启动首批章节/封面请求走错 DNS
+    reading_tcp_on
     dns_apply
     single_app_boot || true
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true
