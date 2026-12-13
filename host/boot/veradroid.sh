@@ -12,7 +12,7 @@
 # /proc/$$/fd 读到的是 Kindle 的 init 的描述符表。按别人的编号关自己的描述符，会关掉 ash 内部保存的
 # 描述符，shell 原地空转、容器永远起不来（PW6 真机实测约三次里一次）。容器进程由 container_start
 # 以 </dev/null >>$LOG 2>&1 启动，本来就只有 0 1 2。
-case "$1" in --in-ns) ;; *)
+case "${1:-}" in --in-ns) ;; *)
 for n in $(ls /proc/$$/fd 2>/dev/null); do
     # eval 后面不能再跟 2>/dev/null：ash 会把原来的 stderr 存到 11 号，如果要关的正好是 11 号
     # （启动器漏进来的），busybox ash 1.34 就地死循环（PW6 实测可稳定复现）。
@@ -26,18 +26,14 @@ for m in settings memory memkeep appslim slim props freeze kmod framework contai
 [ -f "$VD/boot/lib/safety.sh" ] && . "$VD/boot/lib/safety.sh"
 [ -f "$VD/boot/lib/lifeline.sh" ] && . "$VD/boot/lib/lifeline.sh"
 mkdir -p $SYS $W
-# 上次停在某个应用时留下的“当前应用显示参数”不带进这一次（开机时前台是桌面；appprof.sh）。
-# 解冻（Android 冻着、还活着）时不删：显示桥一直在跑，手里还是那个应用的参数（比如微信读书的 KFB_MODE=1 / FLASH=6）。以前这里删了，
-# 解冻后打开桌面时 appprof_fg 比较“新 = 全局、旧 = 空”判成“same as before”，不发 SET，桌面就一直用那个应用的刷新参数。
-# 冷启动在下面另外删（同 pw6 / k49 的 3153aa9）。
-_p=$(cat $W/pid 2>/dev/null); if ! { [ -f $W/frozen ] && [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; }; then rm -f $SYS/settings.app $W/appprof.pkg; fi
+# Only the locked cold-start path may clear a foreground profile.
 settings_load
 
 # 第二阶段：在新命名空间里
-if [ "$1" = "--in-ns" ]; then run_in_ns "$2" "$3" "$4"; exit 1; fi
-if [ "$1" = "--in-chroot" ]; then HOSTNS=1 run_in_ns "$2" "$3" "$4"; exit 1; fi
+if [ "${1:-}" = "--in-ns" ]; then run_in_ns "$2" "$3" "$4"; exit 1; fi
+if [ "${1:-}" = "--in-chroot" ]; then HOSTNS=1 run_in_ns "$2" "$3" "$4"; exit 1; fi
 # 回到 Kindle 的后备入口（action.sh exit_send：命令监听 8 秒没接走 exit）：在这个新进程里直接做 do_exit
-if [ "$1" = "--exit" ]; then
+if [ "${1:-}" = "--exit" ]; then
     ( : >>"$LOG" ) 2>/dev/null && exec >>$LOG 2>&1
     t "return to kindle: the command listener did not take exit, doing it directly (pid $$)"
     do_exit; exit 0
@@ -61,7 +57,7 @@ if [ -z "$VERADROID_DETACHED" ]; then
 fi
 echo "== $(date) start app=${1:-$SYSTEM_APP} up=$(cut -d' ' -f1 /proc/uptime)"
 APP=${1:-$SYSTEM_APP}
-if [ -z "$1" -o "$1" = home ] && [ -n "${SINGLE_APP:-}" ] && [ "$SINGLE_APP" != none ]; then
+if [ -z "${1:-}" -o "${1:-}" = home ] && [ -n "${SINGLE_APP:-}" ] && [ "$SINGLE_APP" != none ]; then
     APP=$SINGLE_APP
 fi
 
@@ -334,7 +330,7 @@ while [ -n "$sp" ] && [ "$sp" != "$$" ] && [ "$sp" != "$PPID" ] && kill -0 "$sp"
     [ $i -eq 0 ] && { t "waiting for the previous stop.sh (pid $sp)"; splash "VeraDroid 正在退出上一次运行，退出完会自动启动…" 36 || eips 1 2 "VeraDroid: finishing the previous run, will start right after" >/dev/null 2>&1; }
     # 等的时候不能开着系统盘上的日志：那个 stop.sh 正要卸载系统盘，我们开着它就卸不掉（自检会报 loop-still-attached，kt6-517104 模拟器实测）
     [ $i -eq 0 ] && exec >>/tmp/veradroid-mini-stop.log 2>&1
-    i=$((i+1)); [ $i -gt 120 ] && { t "previous stop.sh still running after 120 s: killing it"; kill -9 "$sp" 2>/dev/null; rm -f /tmp/veradroid-mini-stop.pid; break; }
+    i=$((i+1)); [ $i -gt 120 ] && { t "previous stop.sh still running after 120 s: leaving recovery in progress"; exit 1; }
     sleep 1
 done
 [ $i -gt 0 ] && { ws=$i; storage_mount; log_reopen; t "previous stop.sh finished after ${ws}s, starting"; }   # storage_mount 自己也用 i
@@ -343,12 +339,15 @@ type lifeline_arm >/dev/null 2>&1 && lifeline_arm
 type safety_preflight >/dev/null 2>&1 && { safety_preflight || { t "safety: preflight refused, staying in the Kindle UI"; exit 1; }; }
 _boot_boost=1
 cpu_gov_set performance 2>/dev/null || true
+# The full stale path must be able to unmount SYS, including our log.
+exec >>/tmp/veradroid-mini-stop.log 2>&1
 sh "$VD/boot/stop.sh" --stale "${_cg_token:-}" >/dev/null 2>&1 || { t "stale cleanup failed"; exit 1; }
 t "stale cleanup finished"
 # Stale cleanup can restore the previous governor and cancel its timer.
 [ -f "$W/cpu_gov.state" ] || cpu_gov_set performance 2>/dev/null || true
-rm -f $SYS/settings.app $W/appprof.pkg      # 上次运行时某个应用的显示参数：冷启动从桌面开始
 storage_mount || { vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
+log_reopen
+rm -f "$SYS/settings.app" "$W/appprof.pkg"
 settings_load
 t "storage and settings ready"
 if [ "${APP:-home}" = "home" ] && single_app_active; then APP=$SINGLE_APP; fi
@@ -368,7 +367,7 @@ if [ "${SINGLE_APP:-}" = "com.tencent.weread.eink" ] && [ -d "$SYS/data/data/com
         case "$_wx_rel" in files/*) [ ! -L "$_wx_root/files" ] || { _wx_ready=0; continue; } ;; esac
         [ -d "$_wx_d" ] && [ ! -L "$_wx_d" ] || continue
         case "$_wx_existing" in unknown) break ;; *" $_wx_d "*) continue ;; esac
-        _wx_ug=$(stat -c '%u:%g' "$_wx_d" 2>/dev/null)
+        _wx_ug=$(weread_owner "$_wx_d")
         _wx_u=${_wx_ug%%:*}; _wx_g=${_wx_ug#*:}
         case "$_wx_u:$_wx_g" in
             [0-9]*:[0-9]*)
@@ -444,6 +443,8 @@ start_helpers
 [ -f /mnt/base-us/veradroid-mini/debugboot ] && { diagboot & echo $! > $W/diagboot.pid; }
 # Whole-image auto updater (disabled by default in VeraDroid Mini; set AUTO_UPDATE=1 in mini-config.conf to enable)
 [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x "$VD/boot/lib/auto-update.sh" ] && cp "$VD/boot/lib/auto-update.sh" "$W/auto-update.sh.tmp" 2>/dev/null && mv -f "$W/auto-update.sh.tmp" "$W/auto-update.sh" && ( cd / && exec setsid sh $W/auto-update.sh ) </dev/null >/dev/null 2>&1 &
+# Capture this generation before forking, even if the child is scheduled late.
+read -r _ab_start_pid 2>/dev/null < "$W/pid" || _ab_start_pid=missing
 after_boot &
 _boot_boost=0  # after_boot now owns restoration (PW4 also has a 150s cap)
 echo $! > $W/afterboot.pid    # legacy：stop.sh 要能停掉它（见 stop.sh）

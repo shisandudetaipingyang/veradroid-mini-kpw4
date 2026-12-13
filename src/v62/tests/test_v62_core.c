@@ -220,6 +220,32 @@ static void test_bridge_ema_twostage_and_coalesce(void) {
     }
     assert(ctx.ema.ema_du4_us >= 365000u && ctx.ema.ema_du4_us <= 400000u);
 
+    ev.type = VDA_EV_FORCE_FULL;
+    for (int pass = 0; pass < 2; ++pass) {
+        assert(vda_ring_enqueue(&ring, &ev));
+        assert(vda_bridge_step(&ctx, 3000000000ULL) == 1);
+        assert(mlog.last_wf == VDA_WF_GC16 && mlog.last_box.y0 == 0 &&
+               mlog.last_box.y1 == VDA_PANEL_HEIGHT);
+    }
+    ev.type = VDA_EV_FRAME_COMMIT;
+    ev.flags = 0;
+    ev.x = UINT16_MAX;
+    assert(vda_ring_enqueue(&ring, &ev));
+    assert(!vda_bridge_step(&ctx, 4000000000ULL));
+
+    /* Simulate failed submission, then retry via the mock driver. */
+    ev.x = ev.y = 0;
+    ctx.submit_cb = NULL;
+    ctx.dry_run = 0;
+    ctx.fb0_fd = 1; /* stdout is not an EPDC device */
+    assert(vda_ring_enqueue(&ring, &ev));
+    assert(!vda_bridge_step(&ctx, 5000000000ULL));
+    assert(ctx.pending_bbox.valid && ctx.pages_since_flash == 0);
+    ctx.submit_cb = mock_submit;
+    ctx.dry_run = 1;
+    ctx.fb0_fd = -1;
+    assert(vda_bridge_step(&ctx, 6000000000ULL));
+    assert(ctx.pages_since_flash == 1);
     vda_bridge_destroy(&ctx);
     free(c0); free(c1); free(fb);
     printf("[PASS] test_bridge_ema_twostage_and_coalesce (EMA=%u us, refine=1, coalesced=1)\n",
@@ -263,6 +289,12 @@ static void test_cache_hysteresis_and_rle_snapshot(void) {
     assert(vda_snap_save(snap_path, orig, VDA_Y8_FRAME_SZ) == 0);
     assert(vda_snap_load(snap_path, rest, VDA_Y8_FRAME_SZ) == 0);
     assert(memcmp(orig, rest, VDA_Y8_FRAME_SZ) == 0);
+    assert(vda_snap_save(snap_path, orig, SIZE_MAX) < 0);
+    assert(vda_snap_load(snap_path, rest, SIZE_MAX) < 0);
+    FILE *bad = fopen(snap_path, "r+b");
+    assert(bad && fseek(bad, sizeof(uint32_t), SEEK_SET) == 0);
+    assert(fputc(0, bad) == 0 && fclose(bad) == 0);
+    assert(vda_snap_load(snap_path, rest, VDA_Y8_FRAME_SZ) < 0);
     unlink(snap_path);
 
     free(orig); free(rest);

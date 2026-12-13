@@ -177,7 +177,12 @@ _heap_props_write() {
                 k = order[i]
                 if (!seen[k]) print k "=" val[k]
             }
-        }' "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" || { rm -f "$f.tmp"; return 1; }
+        }' "$f" > "$f.tmp" 2>/dev/null || { rm -f "$f.tmp"; return 1; }
+        if cmp -s "$f.tmp" "$f"; then
+            rm -f "$f.tmp"
+        else
+            mv -f "$f.tmp" "$f" || { rm -f "$f.tmp"; return 1; }
+        fi
     fi
 }
 
@@ -222,6 +227,12 @@ single_app_protect() {
             # Android process names exceed TASK_COMM_LEN. argv[0] is the full package.
             _sap_cmd=
             IFS= read -r _sap_cmd 2>/dev/null < "/proc/$_sap_id/cmdline" || :
+            # Some sh implementations discard NUL separators and concatenate
+            # arguments. Only pay for a second read on a non-exact match.
+            case "$_sap_cmd" in
+                "$SINGLE_APP"|"${SINGLE_APP}:seg"|com.veradroid.ime|com.veradroid.mini) ;;
+                *) _sap_cmd=$(tr '\000' '\n' 2>/dev/null < "/proc/$_sap_id/cmdline" | sed -n '1p') ;;
+            esac
             case "$_sap_cmd" in
                 "$SINGLE_APP") mini_renice "$_sap_id" -8 ;;
                 # Keep SegmentService in vdkeep at -500, below the UI in CPU priority.
@@ -274,33 +285,20 @@ model_prop_fix() {
         kt4) mp_name="Kindle" ;;
         *)   mp_name="Kindle (VeraDroid)" ;;
     esac
-    mp_cur=$(sed -n 's/^ro\.product\.model=//p' "$mp_f" | head -1)
-    case "$mp_cur" in
-        ""|VeraDroid*|generic*|AOSP*)
-            if grep -q '^ro\.product\.model=' "$mp_f"; then
-                sed -i "s|^ro\.product\.model=.*|ro.product.model=$mp_name|" "$mp_f"
-            else
-                echo "ro.product.model=$mp_name" >> "$mp_f"
-            fi ;;
-    esac
-    mp_br=$(sed -n 's/^ro\.product\.brand=//p' "$mp_f" | head -1)
-    case "$mp_br" in
-        ""|VeraDroid*|generic*|Android*)
-            if grep -q '^ro\.product\.brand=' "$mp_f"; then
-                sed -i "s|^ro\.product\.brand=.*|ro.product.brand=Kindle|" "$mp_f"
-            else
-                echo "ro.product.brand=Kindle" >> "$mp_f"
-            fi ;;
-    esac
-    mp_mf=$(sed -n 's/^ro\.product\.manufacturer=//p' "$mp_f" | head -1)
-    case "$mp_mf" in
-        ""|VeraDroid*|generic*|unknown*)
-            if grep -q '^ro\.product\.manufacturer=' "$mp_f"; then
-                sed -i "s|^ro\.product\.manufacturer=.*|ro.product.manufacturer=Amazon|" "$mp_f"
-            else
-                echo "ro.product.manufacturer=Amazon" >> "$mp_f"
-            fi ;;
-    esac
+    mp_cur= mp_br= mp_mf=
+    f=$mp_f
+    _hf_kv=
+    while IFS='=' read -r _mp_key _mp_value; do
+        case "$_mp_key" in
+            ro.product.model) mp_cur=$_mp_value ;;
+            ro.product.brand) mp_br=$_mp_value ;;
+            ro.product.manufacturer) mp_mf=$_mp_value ;;
+        esac
+    done < "$mp_f"
+    case "$mp_cur" in ""|VeraDroid*|generic*|AOSP*) _heap_prop ro.product.model "$mp_name" ;; esac
+    case "$mp_br" in ""|VeraDroid*|generic*|Android*) _heap_prop ro.product.brand Kindle ;; esac
+    case "$mp_mf" in ""|VeraDroid*|generic*|unknown*) _heap_prop ro.product.manufacturer Amazon ;; esac
+    _heap_props_write
 }
 
 # Java 堆上限（growthlimit / heapsize）：KPW4 512MB 默认 128m/192m，settings.conf 的 HEAP_GROWTH / HEAP_SIZE 可覆写。
@@ -384,22 +382,22 @@ zram_grow() {
 }
 # Read active devices, including pre-existing swap and either activation order.
 swap_policy_apply() {
-    local sw=20
+    _swap_policy=20
     if awk 'NR>1 { if ($1 ~ /^\/dev\/zram[0-9]+$/) z=1; else disk=1 }
             END { exit !(z && !disk) }' /proc/swaps; then
-        sw=40; lowmem_ram && sw=100
+        _swap_policy=40; lowmem_ram && _swap_policy=100
     fi
-    echo "${VM_SWAPPINESS:-$sw}" > /proc/sys/vm/swappiness
+    echo "${VM_SWAPPINESS:-$_swap_policy}" > /proc/sys/vm/swappiness
 }
 
 # X is shared with Android as /dev/kfb. Publish before app startup.
 fastio_publish() {
     [ -n "${X:-}" ] && [ -d "$X" ] || return 0
-    local mode=${KFB_FASTIO:-1}
-    case "$mode" in 1|2) ;; *) mode=0 ;; esac
-    ( set -C; echo "$mode" > "$X/.fastio.$$" ) &&
+    _fio_mode=${KFB_FASTIO:-1}
+    case "$_fio_mode" in 1|2) ;; *) _fio_mode=0 ;; esac
+    ( set -C; echo "$_fio_mode" > "$X/.fastio.$$" ) &&
         chmod 644 "$X/.fastio.$$" && mv -f "$X/.fastio.$$" "$X/fastio" ||
-        t "fastio: cannot publish mode $mode"
+        t "fastio: cannot publish mode $_fio_mode"
 }
 
 zram_on() {
@@ -688,7 +686,11 @@ swapfile_on() {
         return 0
     fi
     command -v swapon >/dev/null 2>&1 && command -v mkswap >/dev/null 2>&1 || { t "swapfile: no swapon/mkswap"; return 0; }
-    _sf_have=$(( $(stat -c %s "$_sf" 2>/dev/null || echo 0) / 1048576 ))
+    _sf_have=0
+    if [ -f "$_sf" ]; then
+        _sf_bytes=$(wc -c < "$_sf") || return 0
+        _sf_have=$((_sf_bytes / 1048576))
+    fi
     if [ "$_sf_have" != "$_sf_n" ]; then
         rm -f "$_sf"
         _sf_free=$(df -Pm "$SYS" 2>/dev/null | awk 'NR==2{print $4}')
@@ -794,7 +796,9 @@ tune_apply() {
     case "$LCD_DENSITY" in
         ''|*[!0-9]*) ;;
         *) if [ -f "$f" ] && ! grep -q "^ro.sf.lcd_density=$LCD_DENSITY\$" "$f"; then
-               if grep -q '^ro.sf.lcd_density=' "$f"; then sed -i "s|^ro.sf.lcd_density=.*|ro.sf.lcd_density=$LCD_DENSITY|" "$f"; else echo "ro.sf.lcd_density=$LCD_DENSITY" >> "$f"; fi
+               _hf_kv=
+               _heap_prop ro.sf.lcd_density "$LCD_DENSITY"
+               _heap_props_write || return 1
                t "display: ro.sf.lcd_density=$LCD_DENSITY"
            fi ;;
     esac
@@ -803,7 +807,7 @@ tune_apply() {
     return 0
 }
 tune_restore() {
-    rm -f "$W/cpu_gov.boot" "$W/fl.conf"
+    rm -f "$W/fl.conf"
     for kv in $TUNE_VM; do
         k=${kv%%:*}
         [ -f $W/vm.$k.state ] || continue
@@ -813,6 +817,15 @@ tune_restore() {
     reading_tcp_restore
     cpu_gov_tune_restore 2>/dev/null || true
     cfs_tune_restore 2>/dev/null || true
+    # A full stale cleanup can be necessary while the new start owns the boost.
+    if [ -n "${VD_KEEP_BOOT_GOV:-}" ] && [ -s "$W/cpu_gov.state" ] &&
+       read -r _cg_owner 2>/dev/null < "$W/cpu_gov.boot" && [ "$_cg_owner" = "$VD_KEEP_BOOT_GOV" ]; then
+        if [ -s "$W/cpu_gov_run.state" ]; then
+            mv -f "$W/cpu_gov_run.state" "$W/cpu_gov.state" || return 1
+        fi
+        return 0
+    fi
+    rm -f "$W/cpu_gov.boot"
     if [ -f $W/cpu_gov_run.state ]; then
         prev=$(cat $W/cpu_gov_run.state)
         for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -f "$g" ] && echo "$prev" > "$g" 2>/dev/null; done

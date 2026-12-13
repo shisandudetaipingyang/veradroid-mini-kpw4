@@ -6,7 +6,7 @@ VD=${VD:-$(cd "$(dirname "$0")/.." && pwd)}
 . "$VD/boot/lib/common.sh"
 . "$VD/boot/lib/container.sh"
 # VD_STOP_REASON：调用方说明为什么停（安装器等）。父进程常常已经退出，光看父进程看不出是谁停的（用户诊断 632015）
-STALE=; [ "$1" = "--stale" ] && STALE=1
+STALE=; [ "${1:-}" = "--stale" ] && STALE=1
 # --stale 的快速路径（社区报告：上一次退出得干干净净时，启动前这一段也要空转好几秒，单核上还和启动抢 CPU）。
 # 判断一律从严，有一点拿不准就照旧走完整流程：
 #  - $W 里只有完整停止以后本来就留着的东西（STALE_KEEP，下面的完整流程不碰它们）和这次启动自己的锁 starting；
@@ -16,15 +16,21 @@ STALE=; [ "$1" = "--stale" ] && STALE=1
 # 干净时也不卸下系统盘：common.sh 刚挂上，卸下来 veradroid.sh 马上又要再挂一次（再跑一次 e2fsck）。
 # 完整停止以后 $W 里还留着的（PW4 模拟器 0.8.13 实测）：常驻的自动更新 / 测试看守和它们的 pid、上次的日志和画面状态、
 # 设置的副本。下面的完整流程不碰它们（input.log 除外：它只是删掉一个日志，触摸前端下次启动时重写）。
-STALE_KEEP="appprof.pkg auto-update.sh autoupdate.pid bat.logt bat.start bgnice boot.retry docs.before docs.missing gestures inject input.log poem shutw.log splash.cells splash.last splash.t0 splash.txt ss.pid stop-shutdown.sh submodel tester-watch.sh testwatch.pid tz.android uiderr.lines vdkaf.log lifeline.fails lifeline.log lifeline.pid lifeline.sup.pid lifeline.try"
+STALE_KEEP="usb-release.log appprof.pkg auto-update.sh autoupdate.pid bat.logt bat.start bgnice boot.retry docs.before docs.missing gestures inject input.log poem shutw.log splash.cells splash.last splash.t0 splash.txt ss.pid stop-shutdown.sh submodel tester-watch.sh testwatch.pid tz.android uiderr.lines vdkaf.log lifeline.fails lifeline.log lifeline.pid lifeline.sup.pid lifeline.try"
 # Only exempt the governor files owned by the start holding the lock.
 stale_clean() {
-    sc_p=$(cat "${VD_STOP_PIDF:-/tmp/veradroid-mini-stop.pid}" 2>/dev/null); [ -n "$sc_p" ] && kill -0 "$sc_p" 2>/dev/null && return 1
+    sc_p=
+    if read -r sc_p 2>/dev/null < "${VD_STOP_PIDF:-/tmp/veradroid-mini-stop.pid}"; then
+        case "$sc_p" in ''|0|1|*[!0-9]*) return 1 ;; esac
+        kill -0 "$sc_p" 2>/dev/null && return 2
+    fi
+    VD_KEEP_BOOT_GOV=
     sc_token=; sc_owner=; sc_keep=$STALE_KEEP
     if [ -n "${1:-}" ] && read -r sc_owner 2>/dev/null < "$W/starting/pid" &&
        [ "$sc_owner" = "$PPID" ] && read -r sc_token 2>/dev/null < "$W/cpu_gov.boot" &&
        [ "$sc_token" = "$1" ]; then
         sc_keep="$sc_keep cpu_gov.state cpu_gov.boot"
+        VD_KEEP_BOOT_GOV=$sc_token
     fi
     [ -d "$W" ] && [ -r "$W" ] || return 1
     for sc_path in "$W"/* "$W"/.[!.]* "$W"/..?*; do
@@ -34,18 +40,30 @@ stale_clean() {
         return 1
     done
     awk -v r="$R" -v s="$SYS/" '$2 == r || index($2, r "/") == 1 || index($2, s) == 1 { f = 1 } END { exit f }' "${VD_MOUNTS:-/proc/mounts}" || return 1
-    [ -d $FZ ] && return 1
+    [ -d "$FZ" ] && return 1
     [ -e "${VD_ADBKEYS:-$SYS/data/misc/adb/adb_keys}" ] && return 1
-    [ -z "$(pgrep -f "^unshare -m -u -i -n -p -f -- sh .*--in-ns" 2>/dev/null)" ] || return 1
-    [ -z "$(pgrep -f "^[^ ]*slirp4netns .*--api-socket $W/slirp.sock" 2>/dev/null)" ] || return 1
-    [ -z "$(chroot_pids)" ] || return 1
+    # pgrep status 1 means no match. Missing applets and errors are not clean.
+    for sc_re in "^unshare -m -u -i -n -p -f -- sh .*--in-ns" "^[^ ]*slirp4netns .*--api-socket $W/slirp.sock"; do
+        if pgrep -f "$sc_re" >/dev/null 2>&1; then return 1; else [ "$?" = 1 ] || return 1; fi
+    done
+    sc_roots=$(chroot_pids) || return 1
+    [ -z "$sc_roots" ] || return 1
     return 0
 }
-if [ -n "$STALE" ] && stale_clean "${2:-}"; then t "stop --stale: nothing left from the previous run" >> $LOG 2>/dev/null; exit 0; fi
+VD_KEEP_BOOT_GOV=
+if [ -n "$STALE" ]; then
+    if stale_clean "${2:-}"; then
+        t "stop --stale: nothing left from the previous run" >> "$LOG" 2>/dev/null
+        exit 0
+    elif [ "$?" = 2 ]; then
+        # A normal stop already owns recovery. Never run teardown alongside it.
+        exit 1
+    fi
+fi
 # Load the rest only when teardown is necessary.
 for m in settings memory memkeep freeze framework input network tester; do . "$VD/boot/lib/$m.sh"; done
-[ "$1" = "--stale" ] || { test_on && tup > $W/test.stop0 2>/dev/null; }
-[ "$1" = "--stale" ] || echo "[$(date +%H:%M:%S)] stop.sh called (parent $PPID: $(tr '\000' ' ' < /proc/$PPID/cmdline 2>/dev/null | cut -c1-120))${VD_STOP_REASON:+ reason: $VD_STOP_REASON}" >> $LOG
+[ "${1:-}" = "--stale" ] || { test_on && tup > $W/test.stop0 2>/dev/null; }
+[ "${1:-}" = "--stale" ] || echo "[$(date +%H:%M:%S)] stop.sh called (parent $PPID: $(tr '\000' ' ' < /proc/$PPID/cmdline 2>/dev/null | cut -c1-120))${VD_STOP_REASON:+ reason: $VD_STOP_REASON}" >> $LOG
 
 # 完整的 stop 和下一次启动不能叠在一起：负载高时 stop 可能跑很久，晚到的清理会删掉新一轮的 $W/fw、$W/kfb（kt5 模拟器实测）。
 # veradroid.sh 启动前会等这个 pid 结束。放在 /tmp：$W 里的东西本脚本自己会删。
@@ -73,7 +91,7 @@ if [ -z "$STALE" ]; then
     fi
 fi
 # --shutdown：Kindle 正在关机 / 重启（bin/vdshutwatch 调用）。停 Android、卸载系统盘，但不要再把 Kindle 界面拉起来
-SHUT=; [ "$1" = "--shutdown" ] && SHUT=1
+SHUT=; [ "${1:-}" = "--shutdown" ] && SHUT=1
 # 关机时 /mnt/base-us 上的日志可能来不及落盘：每一步同时写进内核日志（串口 / dmesg 里能看到）
 kmsg() { [ -n "$SHUT" ] && echo "veradroid-stop: $*" > /dev/kmsg 2>/dev/null; return 0; }
 # Keep timing off the image so the trace itself cannot pin a mount.
@@ -91,7 +109,7 @@ if read -r _vmp 2>/dev/null < "$W/vdmemd.pid"; then
     case "$_vmp" in ''|0|1|*[!0-9]*) ;; *) kill -TERM "$_vmp" 2>/dev/null && ps=$_vmp ;; esac
 fi
 rm -f "$W/vdmemd.pid" "$W/vdmemd.log"
-[ -d $FZ ] && android_thaw 2>/dev/null          # 冻着的进程收不到 SIGKILL
+[ -d "$FZ" ] && android_thaw 2>/dev/null          # 冻着的进程收不到 SIGKILL
 type bg_thaw_all >/dev/null 2>&1 && bg_thaw_all 2>/dev/null
 type net_resume >/dev/null 2>&1 && net_resume     # 冻结时停下的 slirp4netns（freeze.sh）：停着收不到 SIGTERM
 # Collect full ancestor chain so saver_exit_check (grandchild of sleep_watch) never kills stop.sh itself.
@@ -228,9 +246,23 @@ dedup_stop 2>/dev/null || true
 # lmk_kernel_restore, ksm_restore and swapfile_off exactly once.
 zram_restore
 stop_phase "memory restored"
+stop_mounts_released() {
+    awk -v s="$SYS" -v r="$R" '
+        $2==s || $2==r || index($2,s "/")==1 || index($2,r "/")==1 {busy=1}
+        END {exit busy}
+    ' /proc/mounts
+}
+# Drop inherited image-backed stdout/stderr before either unmount path.
+for _stop_fd in 1 2; do
+    case "$(readlink "/proc/$$/fd/$_stop_fd" 2>/dev/null)" in
+        "$SYS"/*) exec >>/tmp/veradroid-mini-stop.log 2>&1; break ;;
+    esac
+done
 if [ -n "$STALE" ]; then
     rm -rf "$W/kfb"
-    storage_umount
+    sys_holders_kill
+    storage_umount || exit 1
+    stop_mounts_released || exit 1
     exit 0
 fi
 wifi_ps_restore
@@ -270,7 +302,8 @@ stop_phase "storage_umount"
 # 只在模拟器上验证过的机型：系统盘卸掉以前留一份宿主日志（去掉文件名），“上传测试结果”时系统盘不挂也能带上
 test_on && [ -f $LOG ] && { mkdir -p $TDIR; tail -c 300000 $LOG | redact > $TDIR/veradroid-last.log; }
 # common.sh syncs before unmount and retries busy mounts for up to 5s.
-storage_umount
+_stop_rc=0
+storage_umount || _stop_rc=1
 stop_phase "storage_umount returned"
 if [ -n "$SHUT" ]; then
     t "shutdown: android stopped, system image released ($(grep -c " $SYS " /proc/mounts) mounts left)"
@@ -283,6 +316,11 @@ if [ -n "$SHUT" ]; then
 fi
 # 自检：回到 Kindle 以后不应该再有任何东西占着用户存储、volumd 不应该还停着（common.sh 的 userstore_check）
 [ -z "$SHUT" ] && [ -z "$RS" ] && { userstore_check stop; test_after_stop "$uc_line"; }
-[ -z "$SHUT" ] && [ -z "$RS" ] && [ -f "$VD/boot/lib/usbrelease.sh" ] && { . "$VD/boot/lib/usbrelease.sh"; usbrelease_guard >/dev/null 2>&1 || true; }
+if [ -z "$SHUT" ] && [ -z "$RS" ] && [ -f "$VD/boot/lib/usbrelease.sh" ]; then
+    . "$VD/boot/lib/usbrelease.sh"
+    usbrelease_guard >/dev/null 2>&1 || { stop_phase "USB release unconfirmed"; _stop_rc=1; }
+fi
+stop_mounts_released || { stop_phase "container mounts remain"; _stop_rc=1; }
+[ "$_stop_rc" = 0 ] || exit 1
 stop_phase "finished"
 echo stopped

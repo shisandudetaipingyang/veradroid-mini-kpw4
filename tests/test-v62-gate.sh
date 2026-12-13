@@ -11,7 +11,7 @@ fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$1"; }
 
 # 1. POSIX sh syntax check on modified host scripts
 for f in host/boot/veradroid.sh host/boot/stop.sh host/boot/mini-config.conf host/boot/lib/watchdog.sh host/boot/lib/usbrelease.sh host/boot/lib/afterboot.sh \
-         host/boot/lib/memory.sh host/boot/lib/settings.sh; do
+         host/boot/lib/memory.sh host/boot/lib/settings.sh host/boot/lib/lifeline.sh host/boot/lib/safety.sh src/v62/pack-v62-overlay.sh; do
     if sh -n "$HERE/$f"; then ok "sh -n $f"; else fail "sh -n $f"; fi
 done
 
@@ -78,7 +78,7 @@ if ( MODEL_SUB=pw4; . "$boot/lib/settings.sh"; . "$boot/mini-config.conf"
     awk '/^input_stop$/ {input=NR} /^display_stop$/ {display=NR}
          /^freezer_cleanup$/ {freezer=NR} /^zram_restore$/ {mem=NR}
          /^    framework_start$/ {ui=NR} /^sys_holders_kill$/ {holders=NR}
-         /^storage_umount$/ {storage=NR} /userstore_check stop/ {check=NR}
+         /^storage_umount \|\| _stop_rc=1$/ {storage=NR} /userstore_check stop/ {check=NR}
          /usbrelease_guard/ {usb=NR}
          /^[[:space:]]*sync([[:space:]]|$)/ {dup=1}
          END {exit !(!dup && input && input<display && display<freezer && freezer<mem &&
@@ -104,6 +104,55 @@ if usbrelease_is_vd_cmd "/usr/sbin/volumd"; then
 else
     ok "usbrelease protects volumd"
 fi
+
+if ! usbrelease_is_vd_cmd "volumd /mnt/us/veradroid-mini" &&
+   ! usbrelease_is_vd_cmd veradroid-mini /usr/sbin/volumd &&
+   [ "$(usbrel_parse_count 'usb_holders=17 killed=0')" = 17 ] &&
+   ! usbrel_parse_count 'usb_holders=bad killed=0' &&
+   ! usbrel_parse_count 'usb_holders=1 killed=1'; then
+    ok "USB fallback protects Kindle services and rejects bad native counts"
+else fail "USB holder accounting"; fi
+
+if awk '/^echo .*starting\/pid/ {lock=NR}
+        /^exec >>\/tmp\/veradroid-mini-stop.log/ && lock {detach=NR}
+        /stop.sh" --stale/ {stale=NR}
+        /^storage_mount / && stale {mount=NR}
+        /rm -f .*settings.app.*appprof.pkg/ {if (!lock) bad=1; clear=NR}
+        /previous stop.sh still running/ {if (/kill -9/) bad=1; timeout=NR}
+        END {exit !(timeout && detach>lock && stale>detach && mount>stale && clear>mount && !bad)}' "$boot/veradroid.sh" &&
+   ! grep -E '^[[:space:]]*local |^[[:space:]]*sed -i ' "$boot"/lib/*.sh; then
+    ok "start preserves running profiles and allows slow stop to finish"
+else fail "start/stop lifecycle or nonportable shell"; fi
+
+if awk '/for b in .*v4-stage\/veradroid-input/ {stage=NR}
+        /sh .*test-mini-antibrick.sh/ {gate=NR}
+        /^cmp .*veradroid-input/ {verify=NR}
+        /^cp .*OUT_V62/ {publish=NR}
+        END {exit !(stage && gate>stage && verify>gate && publish>verify)}' "$HERE/src/v62/pack-v62-overlay.sh"; then
+    ok "check shipped input binary and gate before publishing"
+else fail "packer validation"; fi
+
+if awk '/case VDA_FP_IOC_DISABLE:/ {d=1}
+        /case VDA_FP_IOC_HEARTBEAT:/ {d=0}
+        d && /fp_work_pending = false/ {cancel++}
+        d && /del_timer\(/ {removed++}
+        d && /spin_unlock_irqrestore/ && removed!=cancel {bad=1}
+        /!timer_pending/ {rearm=1}
+        END {exit !(cancel==2 && removed==2 && rearm && !bad)}' "$HERE/src/v62/kernel/vda_epdc_fastpath.c"; then
+    ok "fastpath cancels queued work and respects timer rearm"
+else fail "fastpath disable"; fi
+
+if grep -q 'timeout_ms / 1000u' "$HERE/src/v62/bridge/epdc_bridge.c" &&
+   grep -q 'timeout_ms % 1000u' "$HERE/src/v62/bridge/epdc_bridge.c" &&
+   grep -q 'VDA_PANEL_HEIGHT > finfo.smem_len' "$HERE/src/v62/bridge/epdc_bridge.c" &&
+   grep -q 'read_exact(&mut data)' "$HERE/src/v62/rust-daemon/src/main.rs"; then
+    ok "millisecond timeout, framebuffer bounds and bounded probe"
+else fail "bridge and probe bounds"; fi
+
+if ! grep -q 'va_arg(ap, void' "$HERE/src/vdshim/vdshim_v4.c" &&
+   grep -q "return n == 1 && ch == '1'" "$HERE/src/vdshim/vdshim_v4.c"; then
+    ok "shim forwards optional ABI words and defaults unreadable fastio to off"
+else fail "shim ABI or fastio"; fi
 
 # 3. v6.2 core files presence & static_asserts
 for f in \

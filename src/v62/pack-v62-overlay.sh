@@ -6,26 +6,16 @@ set -eu
 
 ROOT=/mnt/f/v
 MINI="$ROOT/.scratch/gh-veradroid-mini-kpw4"
-DIST="$ROOT/dist"
-V62_ARM="$ROOT/out/v62/arm"
-V62_UP="$ROOT/out/v62/upstream"
+DIST=${VD_PACK_DIST:-$ROOT/dist}
+V62_ARM=${VD_PACK_ARM:-$ROOT/out/v62/arm}
 BASE_TAR="$DIST/veradroid-mini-v4-kpw4-overlay.tar.gz"
 OUT_V62="$DIST/veradroid-mini-v6.2-kpw4-overlay.tar.gz"
 
 [ -s "$BASE_TAR" ] || { echo "ERROR: missing base tarball $BASE_TAR" >&2; exit 1; }
 [ -s "$V62_ARM/veradroidd" ] || { echo "ERROR: missing $V62_ARM/veradroidd" >&2; exit 1; }
-[ -s "$V62_UP/veradroid-input" ] || { echo "ERROR: missing $V62_UP/veradroid-input" >&2; exit 1; }
 
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
-
-# Verify IDIV_COUNT=0 on both v6.2 binaries before packing
-for b in "$V62_ARM/veradroidd" "$V62_UP/veradroid-input"; do
-    arm-linux-gnueabihf-objdump -d "$b" > "$T/disasm" || exit $?
-    idiv=$(grep -cE '\b[su]div\b' "$T/disasm") || [ "$?" -eq 1 ]
-    echo "PREPACK_IDIV $(basename "$b")=$idiv"
-    [ "$idiv" -eq 0 ] || { echo "ERROR: IDIV > 0 in $b" >&2; exit 1; }
-done
+trap 'rm -rf "$T"' 0
 
 tar -xzf "$BASE_TAR" -C "$T"
 OV="$T/veradroid-mini-v4-kpw4-overlay"
@@ -38,6 +28,14 @@ cp "$OV/bin/veradroid-epd"    "$T/pack/v4-stage/"
 cp "$OV/bin/veradroid-input"  "$T/pack/v4-stage/"
 cp "$OV/bin/libvdshim.so"     "$T/pack/v4-stage/"
 cp "$V62_ARM/veradroidd"      "$T/pack/v4-stage/veradroidd"
+
+# Check the actual adaptive input and daemon copied into the overlay.
+for b in "$T/pack/v4-stage/veradroidd" "$T/pack/v4-stage/veradroid-input"; do
+    arm-linux-gnueabihf-objdump -d "$b" > "$T/disasm" || exit $?
+    idiv=$(grep -cE '[[:space:]][su]div[[:space:]]' "$T/disasm") || [ "$?" -eq 1 ]
+    echo "PREPACK_IDIV $(basename "$b")=$idiv"
+    [ "$idiv" -eq 0 ] || { echo "ERROR: IDIV > 0 in $b" >&2; exit 1; }
+done
 
 cp "$OV/bin/vdctl" "$OV/bin/vdlifeline" "$OV/bin/vd-charge-opt.sh" \
    "$OV/bin/dropbear" "$OV/bin/dropbearkey" "$T/pack/host-stage/host/bin/"
@@ -60,23 +58,22 @@ cp "$MINI/scripts/pack-mini-v4-overlay.sh" "$T/pack/pack-mini-v4-overlay.sh"
 # Run official packer (includes sh -n + SHA256SUMS inside tarball)
 sh "$T/pack/pack-mini-v4-overlay.sh"
 
-cp "$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz" "$OUT_V62"
-cp "$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz" "$BASE_TAR"
-(cd "$DIST" && sha256sum veradroid-mini-v6.2-kpw4-overlay.tar.gz > SHA256SUMS.v6.2 && sha256sum -c SHA256SUMS.v6.2)
-
+STAGED="$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz"
 echo "=== Tarball contents ==="
-tar -tzf "$OUT_V62" | grep -E 'bin/|boot/lib/|SHA256SUMS|install-overlay'
+tar -tzf "$STAGED" > "$T/contents"
+grep -E 'bin/|boot/lib/|SHA256SUMS|install-overlay' "$T/contents"
 
 echo "=== Dry-run install-overlay.sh verification ==="
 MOCK_TGT="$T/mock-kindle-target"
 mkdir -p "$MOCK_TGT/bin" "$MOCK_TGT/boot/lib"
 touch "$MOCK_TGT/boot/veradroid.sh"
-tar -xzf "$OUT_V62" -C "$T/verify-unpack" 2>/dev/null || { mkdir -p "$T/verify-unpack"; tar -xzf "$OUT_V62" -C "$T/verify-unpack"; }
+mkdir -p "$T/verify-unpack"
+tar -xzf "$STAGED" -C "$T/verify-unpack"
 sh "$T/verify-unpack/veradroid-mini-v4-kpw4-overlay/install-overlay.sh" "$MOCK_TGT"
 test -x "$MOCK_TGT/bin/veradroidd"
 test -x "$MOCK_TGT/bin/veradroid-input"
 test -x "$MOCK_TGT/bin/veradroid-epd"
-ls -lh "$OUT_V62" "$MOCK_TGT/bin/veradroidd" "$MOCK_TGT/bin/veradroid-input"
+ls -lh "$STAGED" "$MOCK_TGT/bin/veradroidd" "$MOCK_TGT/bin/veradroid-input"
 
 echo "=== Running offline gates (v6.2 + 63 anti-brick) ==="
 sh "$MINI/tests/test-v62-gate.sh"
@@ -86,4 +83,10 @@ sh "$MINI/tests/test-mini-antibrick.sh" > "$T/antibrick.log" || {
     exit "$rc"
 }
 tail -n 5 "$T/antibrick.log"
+cmp "$T/pack/v4-stage/veradroid-input" "$MOCK_TGT/bin/veradroid-input"
+cmp "$T/pack/v4-stage/veradroidd" "$MOCK_TGT/bin/veradroidd"
+cp "$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz" "$OUT_V62"
+cp "$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz" "$BASE_TAR"
+(cd "$DIST" && sha256sum veradroid-mini-v6.2-kpw4-overlay.tar.gz > SHA256SUMS.v6.2 && sha256sum -c SHA256SUMS.v6.2)
+
 echo "PACK_V62_OVERLAY_PASS"

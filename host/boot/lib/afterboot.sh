@@ -175,61 +175,60 @@ boot_data_check() {
 shizuku_start() {
     [ "${SHIZUKU_AUTOSTART:-on}" = off ] && return 0
     pkg_installed moe.shizuku.privileged.api || return 0
-    local cp sd abi sl
-    cp=
+    _ab_cp=
     if [ -f "$SYS/data/system/packages.xml" ] && [ ! -L "$SYS/data/system/packages.xml" ]; then
-        cp=$(grep '<package [^>]*name="moe\.shizuku\.privileged\.api"' "$SYS/data/system/packages.xml" 2>/dev/null | sed -n 's/.*codePath="\([^"]*\)".*/\1/p' | head -n 1)
+        _ab_cp=$(grep '<package [^>]*name="moe\.shizuku\.privileged\.api"' "$SYS/data/system/packages.xml" 2>/dev/null | sed -n 's/.*codePath="\([^"]*\)".*/\1/p' | head -n 1)
     fi
-    if [ -z "$cp" ]; then
-        cp=$(adb_sh 'dumpsys package moe.shizuku.privileged.api' 2>/dev/null | sed -n 's/^[[:space:]]*codePath=\([^[:space:]]*\).*/\1/p' | head -n 1 | tr -d '\r')
+    if [ -z "$_ab_cp" ]; then
+        _ab_cp=$(adb_sh 'dumpsys package moe.shizuku.privileged.api' 2>/dev/null | sed -n 's/^[[:space:]]*codePath=\([^[:space:]]*\).*/\1/p' | head -n 1 | tr -d '\r')
     fi
-    case "$cp" in /data/app/moe.shizuku.privileged.api-*) ;; *) t "shizuku: invalid package codePath"; return 0 ;; esac
-    case "$cp" in *[!A-Za-z0-9._/-]*|*..*) t "shizuku: unsafe codePath"; return 0 ;; esac
-    case "${cp#/data/app/}" in */*) t "shizuku: unsafe codePath"; return 0 ;; esac
+    case "$_ab_cp" in /data/app/moe.shizuku.privileged.api-*) ;; *) t "shizuku: invalid package codePath"; return 0 ;; esac
+    case "$_ab_cp" in *[!A-Za-z0-9._/-]*|*..*) t "shizuku: unsafe codePath"; return 0 ;; esac
+    case "${_ab_cp#/data/app/}" in */*) t "shizuku: unsafe codePath"; return 0 ;; esac
     [ -d "$SYS/data/app" ] && [ ! -L "$SYS/data/app" ] || { t "shizuku: /data/app invalid"; return 0; }
-    sd=$SYS$cp
-    [ -d "$sd" ] && [ ! -L "$sd" ] || { t "shizuku: app dir invalid"; return 0; }
-    [ -d "$sd/lib" ] && [ ! -L "$sd/lib" ] || { t "shizuku: lib dir invalid"; return 0; }
-    sl=
-    for abi in arm armeabi-v7a armeabi; do
-        if [ -d "$sd/lib/$abi" ] && [ ! -L "$sd/lib/$abi" ] && [ -f "$sd/lib/$abi/libshizuku.so" ] && [ ! -L "$sd/lib/$abi/libshizuku.so" ]; then
-            sl=$cp/lib/$abi/libshizuku.so
+    _ab_sd=$SYS$_ab_cp
+    [ -d "$_ab_sd" ] && [ ! -L "$_ab_sd" ] || { t "shizuku: app dir invalid"; return 0; }
+    [ -d "$_ab_sd/lib" ] && [ ! -L "$_ab_sd/lib" ] || { t "shizuku: lib dir invalid"; return 0; }
+    _ab_sl=
+    for _ab_abi in arm armeabi-v7a armeabi; do
+        if [ -d "$_ab_sd/lib/$_ab_abi" ] && [ ! -L "$_ab_sd/lib/$_ab_abi" ] && [ -f "$_ab_sd/lib/$_ab_abi/libshizuku.so" ] && [ ! -L "$_ab_sd/lib/$_ab_abi/libshizuku.so" ]; then
+            _ab_sl=$_ab_cp/lib/$_ab_abi/libshizuku.so
             break
         fi
     done
-    case "$sl" in /data/app/moe.shizuku.privileged.api-*/lib/*/libshizuku.so) ;; *) t "shizuku: starter not found"; return 0 ;; esac
-    case "$sl" in *[!A-Za-z0-9._/-]*|*..*) return 0 ;; esac
+    case "$_ab_sl" in /data/app/moe.shizuku.privileged.api-*/lib/*/libshizuku.so) ;; *) t "shizuku: starter not found"; return 0 ;; esac
+    case "$_ab_sl" in *[!A-Za-z0-9._/-]*|*..*) return 0 ;; esac
     adb_sh 'pidof shizuku_server' >/dev/null 2>&1 && return 0
-    if adb_sh "$sl" >/dev/null 2>&1; then t "shizuku: server started (root)"; else t "shizuku: start failed"; fi
+    if adb_sh "$_ab_sl" >/dev/null 2>&1; then t "shizuku: server started (root)"; else t "shizuku: start failed"; fi
 }
 # /data/media/0 是 0777，任何应用都能在里面建软链；宿主 root 做 mkdir/chmod/chown 时严禁跟随符号链接。
 ab_safe_dir777() { # parent name...
-    local p=$1 n d
+    _ab_p=$1
     shift
-    [ ! -L "$p" ] && [ -d "$p" ] || return 1
-    for n in "$@"; do
-        d=$p/$n
-        [ -L "$d" ] && continue
-        [ -d "$d" ] || mkdir "$d" 2>/dev/null || continue
-        [ ! -L "$d" ] && [ -d "$d" ] && chmod 777 "$d" 2>/dev/null
+    [ ! -L "$_ab_p" ] && [ -d "$_ab_p" ] || return 1
+    for _ab_n in "$@"; do
+        _ab_d=$_ab_p/$_ab_n
+        [ -L "$_ab_d" ] && continue
+        [ -d "$_ab_d" ] || mkdir "$_ab_d" 2>/dev/null || continue
+        [ ! -L "$_ab_d" ] && [ -d "$_ab_d" ] && chmod 777 "$_ab_d" 2>/dev/null
     done
 }
 ab_safe_chown_tree() { # uid dir
-    local u=$1 d=$2
-    [ ! -L "$d" ] && [ -d "$d" ] || return 0
-    if find -P "$d" -maxdepth 0 >/dev/null 2>&1; then
-        find -P "$d" ! -type l -exec chown "$u" {} + 2>/dev/null
+    _ab_u=$1 _ab_d=$2
+    [ ! -L "$_ab_d" ] && [ -d "$_ab_d" ] || return 0
+    if find -P "$_ab_d" -maxdepth 0 >/dev/null 2>&1; then
+        find -P "$_ab_d" ! -type l -exec chown "$_ab_u" {} + 2>/dev/null
     else
-        find "$d" ! -type l -exec chown "$u" {} + 2>/dev/null
+        find "$_ab_d" ! -type l -exec chown "$_ab_u" {} + 2>/dev/null
     fi
 }
 ab_safe_chmod_files() { # mode dir
-    local m=$1 d=$2
-    [ ! -L "$d" ] && [ -d "$d" ] || return 0
-    if find -P "$d" -maxdepth 0 >/dev/null 2>&1; then
-        find -P "$d" -type f ! -type l -exec chmod "$m" {} + 2>/dev/null
+    _ab_m=$1 _ab_d=$2
+    [ ! -L "$_ab_d" ] && [ -d "$_ab_d" ] || return 0
+    if find -P "$_ab_d" -maxdepth 0 >/dev/null 2>&1; then
+        find -P "$_ab_d" -type f ! -type l -exec chmod "$_ab_m" {} + 2>/dev/null
     else
-        find "$d" -type f ! -type l -exec chmod "$m" {} + 2>/dev/null
+        find "$_ab_d" -type f ! -type l -exec chmod "$_ab_m" {} + 2>/dev/null
     fi
 }
 
@@ -284,26 +283,34 @@ weread_cache_guard() {
     _wcg_list="$W/wcg.files.$$"
     : > "$_wcg_list" 2>/dev/null || _wcg_list="/tmp/wcg.files.$$"
     : > "$_wcg_list" 2>/dev/null || return 0
-    _wcg_stat_fmt=gnu
-    stat -c '%Y %s %n' "$_wcg_cache" >/dev/null 2>&1 || _wcg_stat_fmt=bsd
+    # No BSD stat fallback on BusyBox. Skip optional eviction on unknown metadata.
+    _wcg_probe=$(stat -c '%Y:%s' "$_wcg_cache" 2>/dev/null) || _wcg_probe=
+    case "$_wcg_probe" in
+        ''|*[!0-9:]*|:*|*:) rm -f "$_wcg_list"; return 0 ;;
+    esac
     for _wcg_d in "$_wcg_cache"/image_cache "$_wcg_cache"/http_cache "$_wcg_cache"/okhttp* "$_wcg_cache"/fresco* "$_wcg_cache"/glide*; do
         [ -d "$_wcg_d" ] && [ ! -L "$_wcg_d" ] || continue
-        if [ "$_wcg_stat_fmt" = gnu ]; then
-            find "$_wcg_d" -type f ! -type l -exec stat -c '%Y %s %n' {} + 2>/dev/null >> "$_wcg_list" || true
-        else
-            find "$_wcg_d" -type f ! -type l -exec stat -f '%m %z %N' {} + 2>/dev/null >> "$_wcg_list" || true
-        fi
+        find "$_wcg_d" -type f -exec stat -c '%Y %s %n' {} + 2>/dev/null >> "$_wcg_list" || {
+            rm -f "$_wcg_list"; return 0
+        }
     done
     if [ -s "$_wcg_list" ]; then
         _wcg_cur=$_wcg_before
         _wcg_rm_bytes=0
-        sort -n "$_wcg_list" > "$_wcg_list.sorted" 2>/dev/null || cp "$_wcg_list" "$_wcg_list.sorted" 2>/dev/null
+        sort -n "$_wcg_list" > "$_wcg_list.sorted" 2>/dev/null || {
+            rm -f "$_wcg_list" "$_wcg_list.sorted"; return 0
+        }
         while IFS= read -r _wcg_line; do
             [ "$_wcg_cur" -le "$_wcg_target" ] && break
             _wcg_rest=${_wcg_line#* }
             _wcg_sz=${_wcg_rest%% *}
             _wcg_path=${_wcg_rest#* }
-            case "$_wcg_sz" in ''|*[!0-9]*) _wcg_sz=0 ;; esac
+            case "$_wcg_sz" in ''|*[!0-9]*) continue ;; esac
+            case "$_wcg_path" in
+                */../*) continue ;;
+                "$_wcg_cache"/image_cache/*|"$_wcg_cache"/http_cache/*|"$_wcg_cache"/okhttp*/*|"$_wcg_cache"/fresco*/*|"$_wcg_cache"/glide*/*) ;;
+                *) continue ;;
+            esac
             [ -f "$_wcg_path" ] && [ ! -L "$_wcg_path" ] || continue
             if rm -f "$_wcg_path" 2>/dev/null; then
                 _wcg_rm_bytes=$((_wcg_rm_bytes + _wcg_sz))
@@ -328,11 +335,20 @@ weread_cache_guard() {
 # files/xlog (8m) and existing files/tlog, files/bugly, app_bugly, files/beacon, files/mars, code_cache (2m each)
 # so continuous telemetry/log writes stay in RAM and never stall slow Kindle eMMC.
 # Never touches databases, shared_prefs, or downloaded books.
+weread_owner() {
+    _wx_pair=$(stat -c '%u:%g' "$1" 2>/dev/null) || _wx_pair=
+    case "$_wx_pair" in
+        ''|*[!0-9:]*|:*|*:|*:*:*) ;;
+        *:*) printf '%s\n' "$_wx_pair"; return 0 ;;
+    esac
+    LC_ALL=C ls -ldn "$1" 2>/dev/null | awk '$3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {print $3 ":" $4; exit}'
+}
+
 weread_xlog_tmpfs() {
     [ "${SINGLE_APP:-}" = "com.tencent.weread.eink" ] || return 0
     _wx_host="$SYS/data/data/com.tencent.weread.eink"
     [ -d "$_wx_host" ] && [ ! -L "$_wx_host" ] || return 0
-    _wx_ug=$(stat -c '%u:%g' "$_wx_host" 2>/dev/null)
+    _wx_ug=$(weread_owner "$_wx_host")
     _wx_u=${_wx_ug%%:*}
     _wx_g=${_wx_ug#*:}
     case "$_wx_u:$_wx_g" in
@@ -463,6 +479,7 @@ single_app_slim() {
 
 single_app_profile() {
     type appprof_fg >/dev/null 2>&1 || return 1
+    type epd_profile_allow >/dev/null 2>&1 && epd_profile_allow
     _sa_serial=${_settings_serial:-0}
     appprof_fg "$SINGLE_APP" || return 1
     # appprof_send normally reloads settings. Older helpers may skip it.
@@ -498,6 +515,7 @@ single_app_boot() {
     fi
     _sa_cmd="${_sa_cmd}if pidof $SINGLE_APP >/dev/null 2>&1; then echo __SA_ALREADY__; else monkey -p $SINGLE_APP -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; pidof $SINGLE_APP >/dev/null 2>&1 && echo __SA_UP__; fi"
     _sa_out=$(adb_sh "$_sa_cmd" 2>/dev/null || true)
+    [ -z "${P0:-}" ] || ab_live || return 1
     _sa_up=0
     case "$_sa_out" in
         *__SA_ALREADY__*)
@@ -508,6 +526,7 @@ single_app_boot() {
         *)
             for _sa_ms in 50 100 200 500 1000 1000 1000 1000 1000 1000 1000; do
                 _ab_sleep_ms "$_sa_ms"
+                [ -z "${P0:-}" ] || ab_live || return 1
                 if adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1; then
                     _sa_up=1
                     break
@@ -519,7 +538,7 @@ single_app_boot() {
     # Direct-Boot Layer 3 safety net: defer boot-fail-count reset to a 60s stability check
     if [ "$_sa_up" = 1 ] && [ -f "$VD/state/boot-fail-count" ]; then
         t "[direct-boot] $SINGLE_APP running, scheduling 60s stability check before resetting boot-fail-count"
-        ( sleep 60; ab_pid_matches "$W/pid" "$P" && adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1 && { printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true; sync 2>/dev/null || true; t "[direct-boot] 60s stability confirmed, boot-fail-count reset to 0"; } ) </dev/null >>"$LOG" 2>&1 &
+        ( sleep 60; ab_pid_matches "$W/pid" "$P" && adb_sh "pidof $SINGLE_APP" >/dev/null 2>&1 && { printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true; sync 2>/dev/null || true; t "[direct-boot] 60s stability confirmed, boot-fail-count reset to 0"; } ) </dev/null >/dev/null 2>&1 &
     fi
     if [ "$_sa_up" = 1 ]; then
         read -r _sa_time _ < /proc/uptime
@@ -553,7 +572,7 @@ weread_aot_font() {
 weread_aot_notice() {
     _wa_ascii="Optimizing WeRead... Do NOT touch or unplug Kindle!"
     if [ -x "$VD/bin/fbink" ]; then
-        if [ -n "$_wa_font" ] &&
+        if [ -n "${_wa_font:-}" ] &&
            "$VD/bin/fbink" -q "$@" -m -M -B WHITE -C BLACK -t "regular=$_wa_font,px=36,padding=BOTH" \
                "正在优化中 - 请勿操作 kindle，请勿拔掉充电器，正在优化中！" >/dev/null 2>&1; then
             "$VD/bin/fbink" -q -m -B WHITE -C BLACK -t "regular=$_wa_font,px=22" "正在优化中" >/dev/null 2>&1 || true
@@ -580,6 +599,22 @@ is_charging_now() {
 
 # Runs at most once per session AND at most once per 24h ($SYS/data/.weread-profile-aot.ts),
 # Wait for a running reader and a charging window, never run dexopt inline.
+weread_full_speed() {
+    printf '%s\n' "$1" | grep -Eq '(compilation_filter|status)=speed([^a-zA-Z0-9_-]|$)'
+}
+
+weread_aot_heartbeat() {
+    while ab_pid_matches "$W/aot.pid" "$_wa_pid"; do
+        sleep 8
+        ab_pid_matches "$W/aot.pid" "$_wa_pid" && ! ab_stopping || return 0
+        if ! is_charging_now; then
+            epd_send FULL 2>/dev/null || :
+            return 0
+        fi
+        weread_aot_notice
+    done
+}
+
 weread_profile_aot_tick() {
     case "${WEREAD_AUTO_AOT:-auto}" in
         auto) [ "${MODEL_SUB:-}" = pw4 ] && [ "${SINGLE_APP:-}" = com.tencent.weread.eink ] || return 0 ;;
@@ -619,30 +654,42 @@ weread_profile_aot_tick() {
     (
         is_charging_now || exit 0
         read -r _wa_pid _ < /proc/self/stat 2>/dev/null || _wa_pid=$$
-        echo "$_wa_pid" > "$W/aot.pid" 2>/dev/null || true
+        echo "$_wa_pid" > "$W/aot.pid" 2>/dev/null || exit 1
+        _wa_drawn=0
         _wa_hb_pid=
         _wa_cleanup() {
-            [ -n "$_wa_hb_pid" ] && kill "$_wa_hb_pid" 2>/dev/null || true
+            if [ -n "$_wa_hb_pid" ]; then
+                kill "$_wa_hb_pid" 2>/dev/null || :
+                wait "$_wa_hb_pid" 2>/dev/null || :
+            fi
+            ab_pid_matches "$W/aot.pid" "$_wa_pid" || return 0
             rm -f "$W/aot.pid"
-            if [ -f "$W/weread.profile.aot.done" ] && type epd_send >/dev/null 2>&1; then
+            ab_stopping && return 0
+            if [ "${_wa_drawn:-0}" = 1 ] && type epd_send >/dev/null 2>&1; then
                 epd_send FULL 2>/dev/null || true
             fi
         }
-        trap '_wa_cleanup' EXIT
+        trap '_wa_cleanup' 0
+        trap 'exit 1' HUP INT TERM
         renice -n 19 -p "$_wa_pid" >/dev/null 2>&1 || renice 19 "$_wa_pid" >/dev/null 2>&1 || true
         ab_stopping && exit 0
         _cp=$(cat "$W/pid" 2>/dev/null)
         [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null || exit 0
         [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/installing" ] && exit 0
         is_charging_now || exit 0
-        : > "$W/weread.profile.aot.done" 2>/dev/null || true
+        # Do not replace an existing full speed compilation with speed-profile.
+        _wa_filter=$(adb_sh_t 15 "dumpsys package $_wa_pkg | grep -E 'compilation_filter=|status=' || true" 2>/dev/null) || exit 0
+        if weread_full_speed "$_wa_filter"; then
+            : > "$W/weread.profile.aot.done" 2>/dev/null || :
+            t "[turbo] retaining full speed AOT for $_wa_pkg"
+            exit 0
+        fi
+        is_charging_now && ! ab_stopping || exit 0
+        : > "$W/weread.profile.aot.done" 2>/dev/null || :
         _wa_font=$(weread_aot_font)
+        _wa_drawn=1
         weread_aot_notice -c
-        ( while [ -f "$W/aot.pid" ] && is_charging_now; do
-              sleep 8
-              [ -f "$W/aot.pid" ] || break
-              weread_aot_notice
-          done ) </dev/null >/dev/null 2>&1 &
+        weread_aot_heartbeat </dev/null >/dev/null 2>&1 &
         _wa_hb_pid=$!
         _wa_t0=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
         t "[turbo] starting charging-only speed-profile AOT for $_wa_pkg"
@@ -768,6 +815,13 @@ ab_delay() {
 }
 
 after_boot() {
+    P0=$(cat "$W/pid" 2>/dev/null) || return 0
+    _ab_owner=
+    if [ -f "$W/container.pid" ]; then
+        _ab_owner=$(cat "$W/container.pid" 2>/dev/null)
+        [ -n "$_ab_owner" ] || return 0
+    fi
+    [ "${_ab_start_pid:-$P0}" = "$P0" ] && ab_live || return 0
     type fastio_publish >/dev/null 2>&1 && fastio_publish
     # Re-assert binder before waiting — covers init races that hide the node.
     binder_repair 2>/dev/null || true
@@ -776,12 +830,6 @@ after_boot() {
     _ab_nosec=0; grep -q '^Seccomp:' /proc/self/status 2>/dev/null || _ab_nosec=1
     read -r t0 _ < /proc/uptime
     t0=${t0%%.*}
-    P0=$(cat "$W/pid" 2>/dev/null) || return 0
-    _ab_owner=
-    if [ -f "$W/container.pid" ]; then
-        _ab_owner=$(cat "$W/container.pid" 2>/dev/null)
-        [ -n "$_ab_owner" ] || return 0
-    fi
     # Prepare the existing WeRead profile while Android boots behind the
     # splash. Keep user overrides, density changes and installs on the live path.
     _sa_prepared=
@@ -851,6 +899,7 @@ after_boot() {
 }
 
 ab_dispatch() {
+    [ -z "${P0:-}" ] || ab_live || return 0
     reading_tcp_on
     # Hostnet already has the auto resolvers. Overlap netd refresh with
     # launch, joining this child before maintenance. Custom DNS goes first.
@@ -861,7 +910,11 @@ ab_dispatch() {
     else
         dns_apply
     fi
-    single_app_boot || true
+    if [ -z "${P0:-}" ] || ab_live; then single_app_boot || true; fi
+    if [ -n "${P0:-}" ] && ! ab_live; then
+        [ -z "$_ab_dns" ] || wait "$_ab_dns" 2>/dev/null || :
+        return 0
+    fi
     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore force 2>/dev/null || true
     # epd_send passes its arguments as a single string to a bounded writer.
     if type epd_send >/dev/null 2>&1; then
@@ -871,10 +924,15 @@ HOLD ${KFB_HOLD:-0}"
             _ab_epd="$_ab_epd
 $(epd_scroll_lines)"
         fi
+        if type epd_profile_lines >/dev/null 2>&1; then
+            _ab_epd="$_ab_epd
+$(epd_profile_lines)"
+        fi
         epd_send "$_ab_epd
 NOBLACK" 2>/dev/null || true
     fi
     [ -z "$_ab_dns" ] || wait "$_ab_dns" 2>/dev/null || true
+    [ -z "${P0:-}" ] || ab_live || return 0
     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
 }
 

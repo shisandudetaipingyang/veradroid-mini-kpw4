@@ -226,12 +226,11 @@ int dup3(int fd, int fd2, int flags)
     return n;
 }
 
-int fcntl(int fd, int cmd, ...)
+/* Like prctl above, forward the ARM EABI r2 word unchanged. Two-argument
+ * calls have no variadic argument to consume. The kernel ignores r2 then. */
+int vd_fcntl(int fd, int cmd, unsigned long arg) __asm__("fcntl");
+int vd_fcntl(int fd, int cmd, unsigned long arg)
 {
-    va_list ap;
-    va_start(ap, cmd);
-    void *arg = va_arg(ap, void *);
-    va_end(ap);
     static int (*real_fn)(int, int, ...);
     if (!real_fn) real_fn = (int (*)(int, int, ...))dlsym(RTLD_NEXT, "fcntl");
     int n;
@@ -320,7 +319,7 @@ static void get_name(int fd, char *out)
     size_t n = strlen(l), sl = sizeof(DELETED_SFX) - 1;
     if (n >= sl && !strcmp(l + n - sl, DELETED_SFX)) l[n -= sl] = 0;
     if (!strncmp(l, MEMFD_PFX "-", sizeof(MEMFD_PFX)) && l[sizeof(MEMFD_PFX)]) {
-        snprintf(out, 256, "%s", l + sizeof(MEMFD_PFX));
+        snprintf(out, 256, "%.255s", l + sizeof(MEMFD_PFX));
         return;
     }
     strcpy(out, "dev/ashmem");
@@ -354,12 +353,9 @@ static int set_prot(int fd, unsigned long prot)
     return -1;
 }
 
-int ioctl(int fd, int req, ...)
+int vd_ioctl(int fd, int req, void *arg) __asm__("ioctl");
+int vd_ioctl(int fd, int req, void *arg)
 {
-    va_list ap;
-    va_start(ap, req);
-    void *arg = va_arg(ap, void *);
-    va_end(ap);
     if ((((unsigned)req >> 8) & 0xff) == ASHMEM_TYPE && is_ashmem_fd(fd)) {
         switch ((unsigned)req & 0xff) {
         case 1: return set_name(fd, (const char *)arg);       /* SET_NAME */
@@ -801,8 +797,7 @@ static int read_fastio_mode(const char *p)
     ssize_t n = (ssize_t)syscall(__NR_read, fd, &ch, 1);
     syscall(__NR_close, fd);
     if (n > 0 && ch == '2') return 2;
-    if (n > 0 && ch == '0') return 0;
-    return 1;
+    return n == 1 && ch == '1';
 }
 
 static int fastio_enabled(void)

@@ -170,10 +170,10 @@ size_t vda_rle_encode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t d
     while (i < src_len) {
         uint8_t val = src[i];
         uint32_t run = 1u;
-        while ((i + run) < src_len && run < 255u && src[i + run] == val) {
+        while (run < src_len - i && run < 255u && src[i + run] == val) {
             run++;
         }
-        if (out + 2u > dst_cap) return 0;
+        if (dst_cap - out < 2u) return 0;
         dst[out++] = (uint8_t)run;
         dst[out++] = val;
         i += run;
@@ -187,7 +187,7 @@ size_t vda_rle_decode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t d
     while (i < src_len) {
         uint32_t run = src[i++];
         uint8_t  val = src[i++];
-        if (run == 0u || out + run > dst_cap) return 0;
+        if (run == 0u || run > dst_cap - out) return 0;
         memset(dst + out, val, run);
         out += run;
     }
@@ -195,6 +195,7 @@ size_t vda_rle_decode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t d
 }
 
 int vda_snap_save(const char *path, const uint8_t *y8_frame, size_t frame_bytes) {
+    if (frame_bytes != VDA_Y8_FRAME_SZ || !y8_frame) return -1;
     size_t max_rle = frame_bytes * 2u;
     uint8_t *rle = (uint8_t *)malloc(max_rle);
     if (!rle) return -1;
@@ -226,6 +227,7 @@ int vda_snap_save(const char *path, const uint8_t *y8_frame, size_t frame_bytes)
 }
 
 int vda_snap_load(const char *path, uint8_t *y8_out, size_t frame_bytes) {
+    if (frame_bytes != VDA_Y8_FRAME_SZ || !y8_out) return -1;
     struct VdaSnapHeader hdr;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
@@ -233,7 +235,9 @@ int vda_snap_load(const char *path, uint8_t *y8_out, size_t frame_bytes) {
         close(fd);
         return -1;
     }
-    if (hdr.magic != VDA_SNAP_MAGIC || hdr.rle_bytes == 0 || hdr.rle_bytes > frame_bytes * 2u) {
+    if (hdr.magic != VDA_SNAP_MAGIC || hdr.width != VDA_PANEL_WIDTH ||
+        hdr.height != VDA_PANEL_HEIGHT || (hdr.rle_bytes & 1u) ||
+        hdr.rle_bytes == 0 || hdr.rle_bytes > frame_bytes * 2u) {
         close(fd);
         return -1;
     }

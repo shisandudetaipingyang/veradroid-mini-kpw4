@@ -269,7 +269,9 @@ helpers_supervise() {
             n=$(cat $W/epd.restarts 2>/dev/null || echo 1)
             t "display bridge (pid $(cat $W/epd.pid)) gone, restarting it (window #$n); last log: $(tail -n 2 $W/epd.log 2>/dev/null | tr '\n' ' ')"
             cp $W/epd.log $W/epd.log.crashed 2>/dev/null
+            settings_load
             display_start
+            epd_send "$(epd_profile_lines)"
             epd_send ADAPTIVE ${KFB_ADAPTIVE:-0}
             epd_send HOLD ${KFB_HOLD:-0}
             epd_send_scroll
@@ -411,12 +413,20 @@ watch_system_server() {
 }
 # cmd_listen 在独立进程中写盘 $SYS/settings.conf，watchdog 按 mtime 检测变化并仅在变更时重载，
 # 避免 wifi_ps_tick / net_watch_tick 等继续沿用开机时的旧环境变量。
+wd_conf_stamp() {
+    [ -f "$1" ] || return 0
+    _wd_stamp=$(stat -c '%i:%s:%Y' "$1" 2>/dev/null) || _wd_stamp=
+    case "$_wd_stamp" in
+        ''|*[!0-9:]*|:*|*::*|*:) ;;
+        *:*:*) printf '%s\n' "$_wd_stamp"; return 0 ;;
+    esac
+    # Small text file. A content fallback also catches same-second replacements.
+    cat "$1" 2>/dev/null
+}
+
 wd_settings_sync() {
     [ -n "$SYS" ] || return 0
-    _wm=
-    if [ -f "$SYS/settings.conf" ]; then
-        _wm=$(stat -c %Y "$SYS/settings.conf" 2>/dev/null || stat -f %m "$SYS/settings.conf" 2>/dev/null)
-    fi
+    _wm=$(wd_conf_stamp "$SYS/settings.conf") || return 0
     if [ "$_wm" != "$wd_conf_mt" ]; then
         wd_conf_mt=$_wm
         type settings_load >/dev/null 2>&1 && settings_load
@@ -522,6 +532,7 @@ single_app_autowifi_tick() {
     [ -f "$W/fwd.id" ] && return 0
     if [ -f "$W/dl.active" ]; then
         _saw_mt=$(stat -c %Y "$W/dl.active" 2>/dev/null || echo 0)
+        case "$_saw_mt" in ''|*[!0-9]*) _saw_mt=0 ;; esac
         [ $(( $(date +%s) - _saw_mt )) -lt 35 ] 2>/dev/null && return 0
     fi
     _saw_d=$(type wifi_dev >/dev/null 2>&1 && wifi_dev || echo wlan0)
@@ -549,7 +560,7 @@ turbo_bg_trim_tick() {
     type lowmem_ram >/dev/null 2>&1 && lowmem_ram || return 0
     [ -f "$W/booted" ] || return 0
     [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && return 0
-    read -r _tt_now _ < /proc/uptime 2>/dev/null; _tt_now=${_tt_now%%.*}
+    read -r _tt_now _ 2>/dev/null < "${VD_TEST_PROC:-/proc}/uptime" || return 0; _tt_now=${_tt_now%%.*}
     case "$_tt_now" in ''|*[!0-9]*) return 0 ;; esac
     if [ "${WD_TRIM_LAST:-0}" -gt 0 ] 2>/dev/null && [ $((_tt_now - WD_TRIM_LAST)) -lt 120 ]; then
         return 0
@@ -576,7 +587,8 @@ turbo_bg_trim_tick() {
     fi
     if [ "${WD_TRIM_SINCE:-0}" -le 0 ]; then WD_TRIM_SINCE=$_tt_now; return 0; fi
     [ $((_tt_now - WD_TRIM_SINCE)) -ge 30 ] || return 0
-    _tt_win=$(adb_sh_t 5 'dumpsys window windows 2>/dev/null | grep -E "mCurrentFocus=|mFocusedApp="; dumpsys input_method 2>/dev/null | grep "mInputShown="' 2>/dev/null)
+    _tt_win=$(adb_sh_t 5 'dumpsys window windows 2>/dev/null | grep -E "mCurrentFocus=|mFocusedApp="; dumpsys input_method 2>/dev/null | grep "mInputShown="' 2>/dev/null) || _tt_win=
+    case "$_tt_win" in *mInputShown=false*) ;; *) WD_TRIM_SINCE=0; return 0 ;; esac
     case "$_tt_win" in
         *com.tencent.weread.eink*)
             case "$_tt_win" in
@@ -618,7 +630,7 @@ watchdog() {
     # PERF: poll every 60s while frozen to cut host wakeups. FIFO cmd.sh still handles UI.
     # MEM: re-apply kernel LMK each tick (lab126 can reset minfree).
     wd_conf_mt=
-    [ -n "$SYS" ] && [ -f "$SYS/settings.conf" ] && wd_conf_mt=$(stat -c %Y "$SYS/settings.conf" 2>/dev/null || stat -f %m "$SYS/settings.conf" 2>/dev/null)
+    [ -z "$SYS" ] || wd_conf_mt=$(wd_conf_stamp "$SYS/settings.conf")
     wd_tick=0
     while :; do
         if [ -f $W/saver_frozen ] || [ -f $W/frozen ]; then sleep_for=60; else sleep_for=20; fi

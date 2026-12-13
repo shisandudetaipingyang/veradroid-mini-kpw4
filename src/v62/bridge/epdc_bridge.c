@@ -143,7 +143,7 @@ static inline void vda_bbox_reset(struct VdaBbox *b) {
 }
 
 static inline void vda_bbox_union(struct VdaBbox *dst, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-    if (w == 0 || h == 0) return;
+    if (!w || !h || x >= VDA_PANEL_WIDTH || y >= VDA_PANEL_HEIGHT) return;
     uint32_t ax0 = (uint32_t)x & ~7u;
     uint32_t ay0 = (uint32_t)y & ~7u;
     uint32_t ax1 = ((uint32_t)x + (uint32_t)w + 7u) & ~7u;
@@ -265,14 +265,17 @@ int vda_bridge_init(struct VdaBridgeCtx *ctx, struct VdaEpdcRingPage *ring,
     if (fb0_fd >= 0) {
         struct fb_fix_screeninfo finfo;
         struct fb_var_screeninfo vinfo;
-        if (ioctl(fb0_fd, FBIOGET_FSCREENINFO, &finfo) == 0 && finfo.line_length >= VDA_PANEL_WIDTH) {
-            ctx->fb_stride = finfo.line_length;
-        }
+        if (ioctl(fb0_fd, FBIOGET_FSCREENINFO, &finfo) < 0) return -errno;
+        if (finfo.line_length < VDA_PANEL_WIDTH ||
+            (uint64_t)finfo.line_length * VDA_PANEL_HEIGHT > finfo.smem_len)
+            return -ENOTSUP;
+        ctx->fb_stride = finfo.line_length;
         if (ioctl(fb0_fd, FBIOGET_VSCREENINFO, &vinfo) < 0)
             return -errno;
         ctx->fb_bpp = vinfo.bits_per_pixel;
         /* The WC writer emits exactly one grayscale byte per pixel. */
-        if (ctx->fb_bpp != 8u) return -ENOTSUP;
+        if (ctx->fb_bpp != 8u || vinfo.xoffset || vinfo.yoffset ||
+            vinfo.xres < VDA_PANEL_WIDTH || vinfo.yres < VDA_PANEL_HEIGHT) return -ENOTSUP;
     }
 
     ctx->ema.ema_du_us   = 177000u;
@@ -438,6 +441,8 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
             ctx->pending_flags |= ev.flags;
             ctx->pending_buf_idx = ev.buf_idx;
         } else if (ev.type == VDA_EV_FORCE_FULL) {
+            /* Explicit cleans must reach the panel even for identical pixels. */
+            memset(ctx->hash_x1, 0, sizeof(ctx->hash_x1));
             vda_bbox_union(&ctx->pending_bbox, 0, 0, VDA_PANEL_WIDTH, VDA_PANEL_HEIGHT);
             ctx->pending_flags |= VDA_EV_FLAG_HAS_IMAGE;
             ctx->pending_buf_idx = atomic_load_explicit(&ctx->ring->front_idx, memory_order_acquire);
@@ -455,6 +460,7 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
         if (!actual_dirty.valid) {
             atomic_fetch_add_explicit(&ctx->ring->telemetry.frames_skipped, 1u, memory_order_relaxed);
         } else {
+            uint32_t previous_pages = ctx->pages_since_flash;
             uint32_t wf = vda_select_waveform(ctx, &actual_dirty, ctx->pending_flags);
             uint32_t est_us = vda_ema_get_us(&ctx->ema, wf);
             uint64_t t3 = now_ns ? now_ns : vda_now_ns();
@@ -478,6 +484,7 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
                 atomic_store_explicit(&ctx->ring->telemetry.ema_gc16_us, ctx->ema.ema_gc16_us, memory_order_relaxed);
             } else if (!ctx->dry_run && ctx->fb0_fd >= 0) {
                 if (vda_submit_real_mxcfb(ctx, &actual_dirty, wf, marker, t3) != 0) {
+                    ctx->pages_since_flash = previous_pages;
                     atomic_store_explicit(&ctx->ring->epdc_busy_until_ns, 0u, memory_order_release);
                     return 0; /* Keep pending damage and committed hashes for retry. */
                 }
@@ -529,11 +536,7 @@ int vda_bridge_step(struct VdaBridgeCtx *ctx, uint64_t now_ns) {
 
 int vda_bridge_wait_event(struct VdaEpdcRingPage *ring, uint32_t expected_seq, uint32_t timeout_ms) {
     struct timespec ts;
-    ts.tv_sec  = (time_t)(timeout_ms >> 10);
-    ts.tv_nsec = (long)((timeout_ms & 1023u) * 1000000u);
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000L;
-    }
+    ts.tv_sec = (time_t)(timeout_ms / 1000u);
+    ts.tv_nsec = (long)((timeout_ms % 1000u) * 1000000u);
     return (int)syscall(SYS_futex, &ring->futex_word, FUTEX_WAIT, expected_seq, &ts, NULL, 0);
 }

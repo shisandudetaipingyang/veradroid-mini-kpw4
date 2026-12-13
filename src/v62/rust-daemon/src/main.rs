@@ -8,6 +8,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{self, Child, Command};
 use std::thread;
@@ -160,10 +161,12 @@ fn read_u64_le(b: &[u8], off: usize) -> u64 {
 }
 
 fn cmd_probe_t0_t4(ring_path: &str) -> i32 {
-    let data = match fs::read(ring_path) {
-        Ok(d) if d.len() >= 320 => d,
-        Ok(d) => {
-            eprintln!("ring_err=short_file bytes={}", d.len());
+    // Only the five header cache lines are needed, even for a larger mapping.
+    let mut data = [0u8; 320];
+    match fs::File::open(ring_path).and_then(|mut f| f.read_exact(&mut data)) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            eprintln!("ring_err=short_file");
             return 2;
         }
         Err(e) => {
@@ -174,6 +177,10 @@ fn cmd_probe_t0_t4(ring_path: &str) -> i32 {
     let magic = read_u32_le(&data, 0);
     if magic != VDA_RING_MAGIC {
         eprintln!("ring_err=bad_magic magic=0x{:08x}", magic);
+        return 2;
+    }
+    if read_u32_le(&data, 4) != 2 {
+        eprintln!("ring_err=unsupported_version");
         return 2;
     }
     let cache_slots = read_u32_le(&data, 44);
@@ -447,6 +454,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_probe_header() {
+        let p = env::temp_dir().join(format!("vda-probe-{}", process::id()));
+        let path = p.to_str().unwrap();
+        let mut data = [0u8; 320];
+        data[..4].copy_from_slice(&VDA_RING_MAGIC.to_le_bytes());
+        fs::write(path, data).unwrap();
+        assert_eq!(cmd_probe_t0_t4(path), 2);
+        data[4] = 2;
+        fs::write(path, &data[..319]).unwrap();
+        assert_eq!(cmd_probe_t0_t4(path), 2);
+        fs::write(path, data).unwrap();
+        assert_eq!(cmd_probe_t0_t4(path), 0);
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn test_hostnet_addr_and_ip() {

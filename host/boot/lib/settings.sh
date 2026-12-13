@@ -212,7 +212,15 @@ settings_migrate_idle() {
     : > "$SYS/.migr-idle1126" 2>/dev/null
     return 0
 }
+epd_profile_allow() {
+    # Older appprof.sh omits ADAPTIVE from its display whitelist.
+    case "${APPPROF_RE:-}" in
+        ''|*ADAPTIVE*) ;;
+        *) APPPROF_RE="$APPPROF_RE|^KFB_ADAPTIVE=[01]$" ;;
+    esac
+}
 settings_load() {
+    epd_profile_allow
     _settings_serial=$(( ${_settings_serial:-0} + 1 ))
     settings_migrate_idle
     settings_defaults
@@ -526,6 +534,11 @@ epd_pwrdown_lines() {
         *) _pd=0 ;;
     esac
     echo "PWRDOWN $_pd"
+}
+# NEWWIN expires after three seconds. Rearm it after launch, not just at pre-stage.
+epd_profile_lines() {
+    echo "SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}"
+    echo "NEWWIN ${KFB_NEWWIN:-0}"
 }
 epd_scroll_lines() {
     case "${KFB_SCROLLWFM:-0}" in 1|a2) _sw=1 ;; *) _sw=0 ;; esac

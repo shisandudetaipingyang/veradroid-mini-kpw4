@@ -20,6 +20,9 @@ _usbrel_log() {
 
 # 仅匹配 VeraDroid / VeraDroid Mini 自有进程，绝不误杀 Kindle 系统服务（framework/volumd/lipc/powerd）
 usbrelease_is_vd_cmd() {
+    case "$1 ${2:-}" in
+        *volumd*|*powerd*|*lipc-daemon*|*wifid*|*sshd*|*dropbear*) return 1 ;;
+    esac
     case "$1" in
         *veradroid-mini*|*veradroid/boot/*|*veradroid/bin/*|\
         *veradroid-epd*|*veradroid-input*|*veradroidd*|*vda_epdc_bridge*|\
@@ -35,14 +38,14 @@ usbrelease_is_vd_cmd() {
 usbrelease_holds_us() {
     _u_dir=$1
     _u_link=$(readlink "$_u_dir/cwd" 2>/dev/null || true)
-    case "$_u_link" in /mnt/base-us*|/mnt/us*) return 0 ;; esac
+    case "$_u_link" in /mnt/base-us|/mnt/base-us/*|/mnt/us|/mnt/us/*) return 0 ;; esac
     _u_exe=$(readlink "$_u_dir/exe" 2>/dev/null || true)
-    case "$_u_exe" in /mnt/base-us*|/mnt/us*) return 0 ;; esac
+    case "$_u_exe" in /mnt/base-us|/mnt/base-us/*|/mnt/us|/mnt/us/*) return 0 ;; esac
     if [ -d "$_u_dir/fd" ]; then
         for _u_fd in "$_u_dir"/fd/*; do
             [ -L "$_u_fd" ] || continue
             _u_t=$(readlink "$_u_fd" 2>/dev/null || true)
-            case "$_u_t" in /mnt/base-us*|/mnt/us*) return 0 ;; esac
+            case "$_u_t" in /mnt/base-us|/mnt/base-us/*|/mnt/us|/mnt/us/*) return 0 ;; esac
         done
     fi
     return 1
@@ -64,8 +67,20 @@ _usbrel_ancestors() {
 }
 
 # 1. 清理所有仍占用 /mnt/base-us 或 /mnt/us 的 VeraDroid 残留进程
+usbrel_parse_count() {
+    case "$1" in *usb_holders=*' killed=0') ;; *) return 1 ;; esac
+    _kh_n=${1##*usb_holders=}
+    _kh_n=${_kh_n% killed=0}
+    case "$_kh_n" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$_kh_n"
+}
 _usbrel_count_holders() {
     [ -d "$USBREL_PROC" ] && [ -r "$USBREL_PROC" ] && [ -x "$USBREL_PROC" ] || return 1
+    # A read-only native pass avoids a tr fork for every PID on a single core.
+    if [ "$USBREL_PROC" = /proc ] && [ -x "$USBREL_VD/bin/veradroidd" ] &&
+        _kh_report=$("$USBREL_VD/bin/veradroidd" usb-release /proc --dry-run 2>/dev/null); then
+        usbrel_parse_count "$_kh_report" && return 0
+    fi
     _kh_count=0
     for _kh_d in "$USBREL_PROC"/[0-9]*; do
         [ -d "$_kh_d" ] || continue
@@ -96,10 +111,13 @@ usbrelease_kill_holders() {
         for _kh_d in "$USBREL_PROC"/[0-9]*; do
             [ -d "$_kh_d" ] || continue
             _kh_pid=${_kh_d##*/}
+            case "$_kh_pid" in 0|1|*[!0-9]*) continue ;; esac
             case "$_kh_anc" in *" $_kh_pid "*) continue ;; esac
             _kh_cmd=$(tr '\000' ' ' < "$_kh_d/cmdline" 2>/dev/null || true)
             [ -n "$_kh_cmd" ] || continue
             usbrelease_is_vd_cmd "$_kh_cmd" || continue
+            _kh_exe=$(readlink "$_kh_d/exe" 2>/dev/null || :)
+            usbrelease_is_vd_cmd "$_kh_cmd" "$_kh_exe" || continue
             usbrelease_holds_us "$_kh_d" || continue
             _kh_found=1
             "$USBREL_KILL" "-$_kh_sig" "$_kh_pid" 2>/dev/null || true

@@ -408,6 +408,56 @@ grep -q 'keep VeraIME warm on 512MB' "$_V44_HS/lib/afterboot.sh" && ok "v4.5: Ve
 
 _lib=$_V44_HS/lib
 if (
+    . "$_lib/afterboot.sh"
+    W=$TMPROOT/cache-guard SYS=$TMPROOT/cache-guard SINGLE_APP=com.tencent.weread.eink
+    cache="$SYS/data/data/$SINGLE_APP/cache/image_cache"
+    mkdir -p "$cache"
+    : > "$cache/page"
+    : > "$W/keep"
+    du() { echo 63000; }
+    stat() { echo '%Y:%s'; }
+    [ "$(weread_owner "$cache")" = "$(id -u):$(id -g)" ] || exit 1
+    weread_cache_guard
+    [ -f "$cache/page" ] || exit 1
+    stat() { echo '100:100'; }
+    find() { printf '100 1024 %s\n' "$W/keep" "$cache/page"; }
+    weread_cache_guard
+    [ -f "$W/keep" ] && [ ! -f "$cache/page" ]
+); then ok "BusyBox owner fallback and bounded cache pruning"; else notok "cache metadata"; fi
+
+if (
+    . "$_lib/afterboot.sh"
+    W=$TMPROOT/heartbeat
+    mkdir -p "$W"
+    echo $$ > "$W/aot.pid"
+    _wa_pid=$$
+    sleep() { :; }
+    ab_stopping() { return 1; }
+    is_charging_now() { return 1; }
+    epd_send() { echo "$*" >> "$W/events"; }
+    weread_aot_notice() { exit 1; }
+    weread_aot_heartbeat
+    echo 999 > "$W/aot.pid"
+    weread_aot_heartbeat
+    [ "$(cat "$W/events")" = FULL ] &&
+    weread_full_speed '[status=speed]' && weread_full_speed 'compilation_filter=speed' &&
+    ! weread_full_speed '[status=speed-profile]'
+); then ok "unplug clears AOT notice, replacement owner and full speed protected"; else notok "AOT heartbeat"; fi
+
+if (
+    . "$_lib/memory.sh"
+    SYS=$TMPROOT/model; mkdir -p "$SYS"; echo pw4 > "$SYS/model"
+    printf '%s\n' ro.product.model=generic ro.product.brand=custom > "$SYS/build.prop"
+    model_prop_fix "$SYS/build.prop" || exit 1
+    grep -qx 'ro.product.model=Kindle Paperwhite 4' "$SYS/build.prop" &&
+        grep -qx ro.product.brand=custom "$SYS/build.prop" || exit 1
+    mv() { exit 1; }
+    _hf_kv=
+    _heap_prop ro.product.brand custom
+    _heap_props_write
+); then ok "model props preserve custom values and skip unchanged replacement"; else notok "model props"; fi
+
+if (
     set +u
     . "$_lib/afterboot.sh"
     t() { :; }
@@ -526,11 +576,17 @@ if (
     . "$VD/boot/mini-config.conf"
     [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 1000:24:18:180 ] || exit 1
     W=$SYS
+    APPPROF_RE='^KFB_HOLD=[0-9]+$'
+    epd_profile_allow
+    echo KFB_ADAPTIVE=1 | grep -Eq "$APPPROF_RE" || exit 1
+    echo KFB_ADAPTIVE=11 | grep -Eq "$APPPROF_RE" && exit 1
     printf '%s\n' KFB_LIGHTF=1 KFB_DITHER=0 KFB_HZ=30 KFB_SCROLLDELAY=500 KFB_ADAPTIVE=0 > "$SYS/settings.conf"
     for pkg in com.tencent.weread.eink com.tencent.weread; do
         awk -v pkg="$pkg" '$1==pkg {print $2}' "$_V44_HS/appprofiles.conf" | tr ';' '\n' > "$SYS/settings.app"
         grep -qx KFB_HOLD=16 "$SYS/settings.app" && grep -qx KFB_SETTLE=14 "$SYS/settings.app" || exit 1
         settings_load
+        [ "$(epd_profile_lines)" = "SET 1.35 3 6 0 4 14 0 0
+NEWWIN 1" ] || exit 1
         [ "$(kindle_ui_mode):$RETURN_MODE" = keep:off ] || exit 1
         [ "$KFB_SMOOTH:$KFB_MODE:$KFB_FLASH:$KFB_NEWWIN:$KFB_HOLD:$KFB_SETTLE" = 5:4:6:1:16:14 ] || exit 1
         [ "$KFB_LIGHTF:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 0:0:1.35:3:1 ] || exit 1
@@ -539,6 +595,29 @@ if (
         [ "$(epd_scroll_lines | grep '^SCROLL')" = "$(printf '%s\n' 'SCROLLDELAY 180' 'SCROLLSTYLE 1' 'SCROLLWFM 0')" ] || exit 1
         [ "$OEC_TOAST:$OEC_DLGBORDER:$OEC_SMOOTH:$OEC_FLING" = 1:1:1:1 ] || exit 1
     done
+    # Integration exercise when run alongside the upstream system tree.
+    if [ -n "${VD_TEST_APPPROF:-}" ]; then
+        (
+            . "$VD_TEST_APPPROF" || exit 1
+            . "$_lib/afterboot.sh"
+            X=$SYS/kfb
+            mkdir -p "$X"
+            cp "$_V44_HS/appprofiles.conf" "$VD/boot/" || exit 1
+            appprof_oec() { return 0; }
+            appprof_oec_density() { return 1; }
+            appprof_density_fg() { :; }
+            appknobs_join() { :; }
+            t() { :; }
+            SINGLE_APP=com.tencent.weread.eink
+            rm -f "$SYS/settings.app" "$W/appprof.pkg"
+            appprof_publish
+            single_app_profile || exit 1
+            grep -qx KFB_ADAPTIVE=1 "$SYS/settings.app" &&
+            grep -q '^com.tencent.weread.eink .*OEC_FLING=1' "$X/appoec" &&
+            [ "$(epd_profile_lines)" = "SET 1.35 3 6 0 4 14 0 0
+NEWWIN 1" ] && [ "$KFB_HOLD:$KFB_ADAPTIVE" = 16:1 ]
+        ) || exit 1
+    fi
     printf '%s\n' KFB_SMOOTH=5 KFB_HOLD=0 KFB_SETTLE=0 > "$SYS/settings.app"
     settings_load
     [ "$KFB_HOLD:$KFB_SETTLE" = 16:14 ] || exit 1
@@ -670,9 +749,43 @@ if (
         grep -Fq 'CACHE_DEDUP_S:-30' "$_lib/memory.sh"
 ); then ok "dedup checks every 30s below 90 MiB"; else notok "dedup pressure gate"; fi
 if (
+    fake=$TMPROOT/protect
+    mkdir -p "$fake/42" "$fake/43" "$fake/44"
+    sed "s|/proc/|$fake/|g" "$_lib/memory.sh" > "$fake/memory.sh"
+    . "$fake/memory.sh"
+    MEMKEEP_CG=$fake/cg
+    SINGLE_APP=com.tencent.weread.eink
+    single_app_active() { return 0; }
+    pidof() { echo '42 43 44'; }
+    mini_renice() { echo "$*" >> "$fake/nice"; }
+    for id in 42 43 44; do
+        echo com.tencent.wer > "$fake/$id/comm"
+        echo 0 > "$fake/$id/oom_score_adj"
+    done
+    printf '%s\000' "$SINGLE_APP" > "$fake/42/cmdline"
+    printf '%s\000%s\000' "$SINGLE_APP:seg" extra > "$fake/43/cmdline"
+    printf '%s\000' "$SINGLE_APP:other" > "$fake/44/cmdline"
+    single_app_protect
+    [ "$(xargs < "$fake/nice")" = '42 -8 43 -2' ] &&
+        [ "$(cat "$fake/42/oom_score_adj" "$fake/43/oom_score_adj" "$fake/44/oom_score_adj" | xargs)" = '-500 -500 0' ]
+); then ok "NUL-delimited WeRead and SegmentService command lines"; else notok "reader protection"; fi
+
+if (
     . "$_lib/watchdog.sh"
+    SYS=$TMPROOT/watchconf
+    mkdir -p "$SYS"
+    stat() { echo '%i:%s:%Y'; }
+    echo KFB_FLASH=0 > "$SYS/settings.conf"
+    wd_conf_mt=$(wd_conf_stamp "$SYS/settings.conf")
+    settings_load() { echo loaded >> "$SYS/events"; }
+    wd_settings_sync
+    echo KFB_FLASH=6 > "$SYS/settings.conf"
+    wd_settings_sync
+    wd_settings_sync
+    [ "$(cat "$SYS/events")" = loaded ] || exit 1
     W=$TMPROOT/ime VD_TEST_PROC=$TMPROOT/ime
     mkdir -p "$W/42" "$W/43"
+    echo "231.47 30.99" > "$W/uptime"
     : > "$W/booted"
     lowmem_ram() { return 0; }
     memory_pressure() { return 0; }
@@ -685,7 +798,7 @@ if (
         esac
     }
     sample() {
-        printf 'VmRSS: %s kB\n' "$1" > "$W/$ime/status"
+        printf 'Name:\tveradroid.ime\nVmRSS:\t  %s kB\n' "$1" > "$W/$ime/status"
         WD_TRIM_LAST=0
         turbo_bg_trim_tick
     }
@@ -695,10 +808,11 @@ if (
     WD_TRIM_SINCE=1; sample 30000
     sample 30000; sample 29000; sample 31000
     [ "$(xargs < "$W/calls")" = "probe trim" ] || exit 1
+    shown=unknown; WD_TRIM_SINCE=1; sample 33000
     shown=true; WD_TRIM_SINCE=1; sample 33000
     shown=false; WD_TRIM_SINCE=1; sample 33000
     ime=43; sample 30000; WD_TRIM_SINCE=1; sample 30000
-    [ "$(xargs < "$W/calls")" = "probe trim probe probe trim probe trim" ]
+    [ "$(xargs < "$W/calls")" = "probe trim probe probe probe trim probe trim" ]
 ); then ok "VeraIME RSS threshold, visibility, growth and PID reset"; else notok "IME trim gate"; fi
 
 if (
@@ -711,13 +825,32 @@ if (
     . "$TMPROOT/stale.sh"
     pgrep() { return 1; }
     chroot_pids() { :; }
+    echo $$ > "$VD_STOP_PIDF"
+    stale_clean token && exit 1
+    [ "$?" = 2 ] || exit 1
+    rm -f "$VD_STOP_PIDF"
     stale_clean wrong && exit 1
+    : > "$W/usb-release.log"
     stale_clean token || exit 1
+    pgrep() { return 2; }
+    stale_clean token && exit 1
+    pgrep() { return 1; }
+    chroot_pids() { return 1; }
+    stale_clean token && exit 1
+    chroot_pids() { :; }
     stale_clean wrong && exit 1
     echo "tmpfs $SYS/data/tmp tmpfs rw" > "$VD_MOUNTS"
     stale_clean token && exit 1
     : > "$VD_MOUNTS"; : > "$W/watchdog.pid"
-    ! stale_clean token
+    stale_clean token && exit 1
+    [ "$VD_KEEP_BOOT_GOV" = token ] || exit 1
+    . "$_lib/memory.sh"
+    TUNE_VM=
+    reading_tcp_restore() { :; }
+    cpu_gov_tune_restore() { :; }
+    cfs_tune_restore() { :; }
+    cpu_gov_restore() { exit 1; }
+    tune_restore && [ -s "$W/cpu_gov.boot" ] && [ -s "$W/cpu_gov.state" ]
 ); then ok "stale shortcut accepts owned boost only and rejects mounts or helpers"; else notok "stale shortcut"; fi
 
 if (
@@ -736,6 +869,7 @@ kill() { record unexpected-kill; return 1; }
 usleep() { record unexpected-wait; }
 sync() { record sync; }
 chroot_root() { :; }
+chroot_pids() { :; }
 input_stop() { record input; }
 display_stop() { record display; }
 umount() { record "unmount ${1##*/}"; }
@@ -743,19 +877,31 @@ freezer_cleanup() { record freezer; }
 zram_restore() { record memory; }
 wifi_ps_restore() { record wifi; }
 wifi_restore_iface() { record iface; }
-framework_start() { record framework; }
+framework_start() { record "framework $KINDLE_UI"; }
 sys_holders_kill() { record holders; }
-storage_umount() { sync; record storage; }
+storage_umount() { sync; record storage; [ "${STALE:-}" ] || : > "$VD/mounts"; }
 userstore_check() { record "check $1"; uc_line=clean; }
 test_after_stop() { record "$1"; }
 MOCK
     echo 'usbrelease_guard() { record usb; }' > "$VD/boot/lib/usbrelease.sh"
-    printf 'tmpfs %s tmpfs rw\n' "$VD/sys/data" "$VD/sys/data/files/xlog" /other/files/xlog > "$VD/mounts"
     sed -e "s|/tmp/veradroid-mini-stop|$VD/stop|g" -e "s|/proc/mounts|$VD/mounts|g" \
         "$_V44_HS/stop.sh" > "$VD/boot/stop.sh" || exit 1
-    VD=$VD sh "$VD/boot/stop.sh" > "$VD/out" || exit 1
-    [ ! -f "$VD/stop.pid" ] && [ ! -d "$VD/work/kfb" ] &&
-    [ "$(xargs < "$VD/events")" = "input display unmount xlog unmount data freezer memory wifi iface framework holders sync storage check stop clean usb" ]
+    for mode in keep stop; do
+        : > "$VD/events"
+        mkdir -p "$VD/work/kfb"
+        printf 'tmpfs %s tmpfs rw\n' "$VD/sys/data" "$VD/sys/data/files/xlog" /other/files/xlog > "$VD/mounts"
+        KINDLE_UI=$mode VD=$VD sh "$VD/boot/stop.sh" > "$VD/out" || exit 1
+        [ ! -f "$VD/stop.pid" ] && [ ! -d "$VD/work/kfb" ] &&
+        [ "$(xargs < "$VD/events")" = "input display unmount xlog unmount data freezer memory wifi iface framework $mode holders sync storage check stop clean usb" ] || exit 1
+    done
+    echo 'usbrelease_guard() { return 1; }' > "$VD/boot/lib/usbrelease.sh"
+    KINDLE_UI=keep VD=$VD sh "$VD/boot/stop.sh" > "$VD/out" && exit 1
+    grep -q 'USB release unconfirmed' "$VD/stop.log" || exit 1
+    : > "$VD/events"
+    mkdir -p "$VD/work/kfb"
+    echo "loop0 $VD/sys ext4 rw" > "$VD/mounts"
+    VD=$VD sh "$VD/boot/stop.sh" --stale > "$VD/out" && exit 1
+    [ "$(xargs < "$VD/events")" = "input display freezer memory holders sync storage" ]
 ); then ok "normal stop releases nested mounts, restores UI and verifies the store"; else notok "mock stop"; fi
 
 if (
@@ -816,6 +962,10 @@ if (
     lmk_tune() { echo deferred >> "$W/order"; echo 999 > "$W/pid"; }
     boot_data_check() { exit 1; }
     LOG=$W/log
+    _ab_start_pid=missing
+    after_boot
+    [ ! -e "$W/order" ] || exit 1
+    _ab_start_pid=$$
     after_boot
     [ "$(xargs < "$W/order")" = "safe dns wifi launch profile ADAPTIVE 0 HOLD 0 NOBLACK tick tick tick tick tick tick tick tick deferred" ] || exit 1
     echo $$ > "$W/pid"

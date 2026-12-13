@@ -64,7 +64,9 @@ static void vda_fp_watchdog_cb(unsigned long data) {
     unsigned long flags;
     (void)data;
     spin_lock_irqsave(&fp_lock, flags);
-    if (fp_cfg.enabled) {
+    /* A racing heartbeat may have rearmed the timer before we took fp_lock. */
+    if (fp_cfg.enabled && !timer_pending(&fp_watchdog)) {
+        fp_work_pending = false;
         fp_cfg.enabled = 0;
         fp_stats.active = 0;
         fp_stats.watchdog_trips++;
@@ -243,8 +245,9 @@ static long vda_fp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         spin_lock_irqsave(&fp_lock, flags);
         fp_cfg.enabled = 0;
         fp_stats.active = 0;
-        spin_unlock_irqrestore(&fp_lock, flags);
+        fp_work_pending = false;
         del_timer(&fp_watchdog);
+        spin_unlock_irqrestore(&fp_lock, flags);
         return 0;
 
     case VDA_FP_IOC_SET_CONFIG:
@@ -254,8 +257,11 @@ static long vda_fp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         fp_cfg = tmp;
         fp_stats.active = tmp.enabled ? 1u : 0u;
         if (tmp.enabled) vda_fp_arm_watchdog_locked();
+        else {
+            fp_work_pending = false;
+            del_timer(&fp_watchdog);
+        }
         spin_unlock_irqrestore(&fp_lock, flags);
-        if (!tmp.enabled) del_timer(&fp_watchdog);
         return 0;
 
     case VDA_FP_IOC_HEARTBEAT:
@@ -326,6 +332,7 @@ static int __init vda_fp_init(void) {
 err_misc:
     misc_deregister(&vda_fp_misc);
 err_wq:
+    del_timer_sync(&fp_watchdog);
     destroy_workqueue(fp_wq);
     if (fp_wait_update_fn)
         symbol_put(mxc_epdc_fb_wait_update_complete);
@@ -339,6 +346,7 @@ static void __exit vda_fp_exit(void) {
     int rc = 0;
     spin_lock_irqsave(&fp_lock, flags);
     fp_cfg.enabled = 0;
+    fp_work_pending = false;
     fp_stats.active = 0;
     spin_unlock_irqrestore(&fp_lock, flags);
 
