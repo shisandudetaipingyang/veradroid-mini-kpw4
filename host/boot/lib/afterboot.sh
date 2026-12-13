@@ -515,7 +515,7 @@ weread_profile_aot_tick() {
         1) ;;
         *) return 0 ;;
     esac
-    [ "${APP_COMPILE:-auto}" != off ] && [ -s "$W/single_app.started" ] || return 0
+    [ -s "$W/single_app.started" ] || return 0
     [ ! -f "$W/idlefz" ] && [ ! -f "$W/restarting" ] || return 0
     [ -f "$W/weread.profile.aot.done" ] && return 0
     [ -f "$W/booted" ] || return 0
@@ -565,18 +565,21 @@ weread_profile_aot_tick() {
         [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/installing" ] && exit 0
         is_charging_now || exit 0
         : > "$W/weread.profile.aot.done" 2>/dev/null || true
-        _wa_msg_cn="请勿操作 kindle，请勿拔掉充电器，正在优化中！"
-        if type epd_send >/dev/null 2>&1; then
-            epd_send BADGE 10000 t boot "OPTIMIZING|$_wa_msg_cn" 2>/dev/null || true
-        fi
+        _wa_msg_cn="正在优化中 - 请勿操作 kindle，请勿拔掉充电器，正在优化中！"
         if [ -x "$VD/bin/fbink" ]; then
-            "$VD/bin/fbink" -q -m -M -B WHITE -C BLACK "$_wa_msg_cn" >/dev/null 2>&1 || true
+            "$VD/bin/fbink" -q -c -m -M -B WHITE -C BLACK "$_wa_msg_cn" >/dev/null 2>&1 || true
         fi
-        # Heartbeat keeps the notice visible while compiling
+        if type epd_send >/dev/null 2>&1; then
+            epd_send BADGE 10000 t boot "正在优化中|$_wa_msg_cn" 2>/dev/null || true
+        fi
+        # Heartbeat keeps the full-screen notice visible while compiling
         ( while [ -f "$W/aot.pid" ] && is_charging_now; do
               sleep 8
               [ -f "$W/aot.pid" ] || break
-              type epd_send >/dev/null 2>&1 && epd_send BADGE 9000 t boot "OPTIMIZING|$_wa_msg_cn" 2>/dev/null || true
+              if [ -x "$VD/bin/fbink" ]; then
+                  "$VD/bin/fbink" -q -m -M -B WHITE -C BLACK "$_wa_msg_cn" >/dev/null 2>&1 || true
+              fi
+              type epd_send >/dev/null 2>&1 && epd_send BADGE 9000 t boot "正在优化中|$_wa_msg_cn" 2>/dev/null || true
           done ) </dev/null >/dev/null 2>&1 &
         _wa_hb_pid=$!
         _wa_t0=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
