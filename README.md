@@ -8,7 +8,9 @@
 
 > 架构原则：不修改上游核心树，所有改动以幂等补丁、覆盖脚本与独立回归测试组织，便于上游直接审阅或按需合入。完整五层架构详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，**v4.6 自适应刷新调度器** 详见 [docs/ADAPTIVE-REFRESH.md](docs/ADAPTIVE-REFRESH.md)，**v5.0 原生预渲染页缓存架构** 与 **v5.1 Instant-Page-Resume 首屏快照** 详见 [docs/WEREAD-NATIVE-ARCH.md](docs/WEREAD-NATIVE-ARCH.md)。
 
-![VeraDroid Mini KPW4 技术路线图](docs/architecture-roadmap.jpg)
+![VeraDroid Mini KPW4 全局架构图](docs/architecture-global.jpg)
+
+![VeraDroid Mini KPW4 各代更新一览](docs/architecture-changelog.jpg)
 
 ---
 
