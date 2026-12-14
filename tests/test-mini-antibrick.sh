@@ -655,8 +655,8 @@ if (
     single_app_guard
     [ "$(cat "$W/11/nice")" = -8 ] && [ "$(cat "$W/12/nice")" = -2 ] &&
         [ "$(cat "$W/11/oom_score_adj")" = -500 ] &&
-        [ "$(cat "$W/12/oom_score_adj")" = -500 ] &&
-        grep -qx 12 "$MEMKEEP_CG/cgroup.procs"
+        [ "$(cat "$W/12/oom_score_adj")" = -100 ] &&
+        ! grep -qx 12 "$MEMKEEP_CG/cgroup.procs"
 ); then ok "Watchdog protects :seg below reader CPU priority"; else notok "SegmentService protection"; fi
 
 if (
@@ -768,7 +768,7 @@ if (
     printf '%s\000' "$SINGLE_APP:other" > "$fake/44/cmdline"
     single_app_protect
     [ "$(xargs < "$fake/nice")" = '42 -8 43 -2' ] &&
-        [ "$(cat "$fake/42/oom_score_adj" "$fake/43/oom_score_adj" "$fake/44/oom_score_adj" | xargs)" = '-500 -500 0' ]
+        [ "$(cat "$fake/42/oom_score_adj" "$fake/43/oom_score_adj" "$fake/44/oom_score_adj" | xargs)" = '-500 -100 0' ]
 ); then ok "NUL-delimited WeRead and SegmentService command lines"; else notok "reader protection"; fi
 
 if (

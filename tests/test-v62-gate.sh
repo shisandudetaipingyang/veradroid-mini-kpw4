@@ -33,6 +33,19 @@ else
     fail "Mini packer defaults or boost"
 fi
 
+# 502 MB PW4 working-set budget guardrail (prevents major-fault thrashing & ANR regressions)
+if ( . "$boot/mini-config.conf"
+     [ "${PW4_KEEP_FRAMEWORK:-1}" = 0 ] &&
+     [ "${READAHEAD_KB:-999}" -le 64 ] &&
+     [ "${LOOP_READAHEAD_KB:-999}" -le 32 ] ) &&
+   grep -Fq 'echo 20 > "$_sap_cg/memory.swappiness"' "$boot/lib/memory.sh" &&
+   grep -Fq '$2 < 53248' "$boot/lib/memory.sh" &&
+   grep -Fq 'CACHE_DEDUP_S:-60' "$boot/lib/memory.sh"; then
+    ok "PW4 502 MB memory/IO coupling budget guardrails intact"
+else
+    fail "PW4 502 MB memory/IO budget guardrail violated"
+fi
+
 if ( . "$boot/mini-config.conf" && [ "$KFB_HWC:$KFB_HZ" = 1:20 ] ); then
     ok "Mini uses the 20 Hz HWC preset"
 else

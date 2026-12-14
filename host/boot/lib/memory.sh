@@ -209,7 +209,8 @@ single_app_protect() {
     _sap_r=${_sap_cg%/*}
     if [ -f "$_sap_r/memory.swappiness" ] && [ ! -d "$_sap_cg" ]; then
         mkdir "$_sap_cg" 2>/dev/null && {
-            echo 0 > "$_sap_cg/memory.swappiness" 2>/dev/null || true
+            # Use swappiness=20 (not 0) so cold anon heap compresses into LZ4 zram before evicting 74 MB base.odex to eMMC.
+            echo 20 > "$_sap_cg/memory.swappiness" 2>/dev/null || true
             echo 1 > "$_sap_cg/memory.move_charge_at_immigrate" 2>/dev/null || true
         }
     fi
@@ -235,8 +236,8 @@ single_app_protect() {
             esac
             case "$_sap_cmd" in
                 "$SINGLE_APP") mini_renice "$_sap_id" -8 ;;
-                # Keep SegmentService in vdkeep at -500, below the UI in CPU priority.
-                "${SINGLE_APP}:seg") mini_renice "$_sap_id" -2 ;;
+                # Keep SegmentService protected above background apps (-100) without pinning its cold heap in vdkeep.
+                "${SINGLE_APP}:seg") _sap_adj=-100; mini_renice "$_sap_id" -2 ;;
                 com.veradroid.ime) _sap_adj=-300 ;;
                 com.veradroid.mini) _sap_adj=-200; mini_renice "$_sap_id" -3 ;;
                 *) continue ;;
