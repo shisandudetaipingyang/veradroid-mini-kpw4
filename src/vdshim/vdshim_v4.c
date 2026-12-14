@@ -256,8 +256,21 @@ int vd_fcntl(int fd, int cmd, unsigned long arg)
 /* the fd's target as /proc shows it, e.g. "/memfd:ashmem-1294 (deleted)"; "" on error */
 static void fd_link(int fd, char *buf, size_t len)
 {
+    if (!buf || len == 0) return;
+    if (fd < 0) { buf[0] = 0; return; }
     char p[32];
-    snprintf(p, sizeof(p), "/proc/self/fd/%d", fd);
+    if (fd < 10000) {
+        static const char prefix[] = "/proc/self/fd/";
+        char *q = p;
+        for (size_t i = 0; i < sizeof(prefix) - 1; i++) *q++ = prefix[i];
+        if (fd >= 1000) *q++ = (char)('0' + (fd / 1000));
+        if (fd >= 100) *q++ = (char)('0' + ((fd / 100) % 10));
+        if (fd >= 10) *q++ = (char)('0' + ((fd / 10) % 10));
+        *q++ = (char)('0' + (fd % 10));
+        *q = 0;
+    } else {
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", fd);
+    }
     ssize_t n = (ssize_t)syscall(__NR_readlinkat, AT_FDCWD, p, buf, len - 1);
     buf[n > 0 ? n : 0] = 0;
 }
@@ -478,6 +491,7 @@ static volatile int g_wr_main = 0;
 static volatile int g_skia_tuned = 0;
 static volatile long g_thr_last_sec = -100;
 static volatile int g_thr_scans = 0;
+static volatile long g_wr_tick_last_sec = -100;
 
 static int is_weread_proc(void)
 {
@@ -716,6 +730,12 @@ static void vdshim_weread_tick(void)
     int saved = errno;
     struct timespec ts;
     long now = (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) ? (long)ts.tv_sec : 0;
+    long prev = __atomic_load_n(&g_wr_tick_last_sec, __ATOMIC_RELAXED);
+    if (prev != -100 && now == prev) {
+        errno = saved;
+        return;
+    }
+    __atomic_store_n(&g_wr_tick_last_sec, now, __ATOMIC_RELAXED);
     weread_tune_skia();
     weread_tune_threads(now);
     errno = saved;
