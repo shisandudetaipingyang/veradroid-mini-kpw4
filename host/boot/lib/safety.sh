@@ -66,7 +66,7 @@ safety_preflight() {
         fi
     fi
 
-    _sp_img=$(eval echo "${SYSTEM_IMG:-/mnt/base-us/veradroid-mini-sys.img}")
+    _sp_img=${SYSTEM_IMG:-/mnt/base-us/veradroid-mini-sys.img}
     _sp_sys=${SYS:-/mnt/base-us/system/veradroid-mini}
     if [ ! -s "$_sp_img" ] && [ ! -d "$_sp_sys/rootfs" ]; then
         _sp_fail "system image/rootfs missing ($_sp_img)" \
@@ -129,7 +129,11 @@ safety_rollback() {
     _sr_f=${1:-$(ls -1t "$_sr_dir"/host-*.tar.gz 2>/dev/null | head -1)}
     [ -n "$_sr_f" ] && [ -f "$_sr_f" ] || { echo "没有可用的备份（$_sr_dir）"; return 1; }
     echo "回滚到 $_sr_f"
-    tar tzf "$_sr_f" >/dev/null 2>&1 || { echo "备份文件损坏"; return 1; }
+    _sr_list=$(tar tzf "$_sr_f" 2>/dev/null) || { echo "备份文件损坏"; return 1; }
+    if printf '%s\n' "$_sr_list" | grep -qE '(^/|(^|/)\.\.(/|$))'; then
+        echo "备份文件包含不安全路径，已拒绝解包"
+        return 1
+    fi
     tar xzf "$_sr_f" -C "$SAFETY_DIR" || { echo "解包失败"; return 1; }
     rm -f "$FAIL_DB" "$SAFE_FLAG" "$SAFETY_DIR/boot-fail-ts" 2>/dev/null || true
     echo "完成。重新启动 VeraDroid Mini 即可。"

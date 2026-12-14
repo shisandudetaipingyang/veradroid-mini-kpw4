@@ -310,7 +310,8 @@ heap_values() {
 zram_algo_lz4() {
     _za_f=${1:-/sys/block/zram0}/comp_algorithm
     [ -w "$_za_f" ] || return 0
-    for _za_a in zstd lz4 lzo; do
+    # Prefer lz4 on 1-core Cortex-A9 to avoid zstd CPU contention during page faults.
+    for _za_a in lz4 lzo zstd; do
         if grep -qw "$_za_a" "$_za_f" 2>/dev/null; then
             echo "$_za_a" > "$_za_f" 2>/dev/null && break
         fi
@@ -619,8 +620,8 @@ cpu_gov_tune_restore() {
 # KPW4 双层缓存限制预读，允许下调；原值记在内存盘里，stop 时恢复。
 readahead_on() {
     [ "${READAHEAD_KB:-64}" -gt 0 ] 2>/dev/null || return 0
-    : > $W/readahead.saved
-    : > $W/iosched.saved
+    [ -f "$W/readahead.saved" ] || : > "$W/readahead.saved"
+    [ -f "$W/iosched.saved" ] || : > "$W/iosched.saved"
     # 4.1 内核（PW4 / 入门款 2019 / Oasis 2 / 3）的 eMMC 走 falcon_blk，叫 mmcblk1 / mmcblk2，不是 mmcblk0
     for b in /sys/block/mmcblk[0-9] /sys/block/loop[0-9]*; do
         [ -d "$b" ] || continue
@@ -630,7 +631,8 @@ readahead_on() {
             ra=${READAHEAD_KB:-64}
             case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-32} ;; esac
             if read -r old < "$f" && [ -n "$old" ] && [ "$old" != "$ra" ]; then
-                echo "$b $old" >> "$W/readahead.saved" && echo "$ra" > "$f" 2>/dev/null || :
+                grep -Fq "$b " "$W/readahead.saved" 2>/dev/null || echo "$b $old" >> "$W/readahead.saved"
+                echo "$ra" > "$f" 2>/dev/null || :
             fi
         fi
         sf=$b/queue/scheduler
@@ -638,12 +640,13 @@ readahead_on() {
             sraw=$(cat "$sf" 2>/dev/null)
             scur=$(printf '%s' "$sraw" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
             for swant in noop none; do
+                if [ "$scur" = "$swant" ]; then
+                    break
+                fi
                 case " $sraw " in
-                    *" $swant "*|*" [$swant] "*)
-                        if [ -n "$scur" ] && [ "$scur" != "$swant" ]; then
-                            if echo "$swant" > "$sf" 2>/dev/null; then
-                                echo "$b $scur" >> $W/iosched.saved
-                            fi
+                    *" $swant "*)
+                        if [ -n "$scur" ] && echo "$swant" > "$sf" 2>/dev/null; then
+                            grep -Fq "$b " "$W/iosched.saved" 2>/dev/null || echo "$b $scur" >> "$W/iosched.saved"
                         fi
                         break ;;
                 esac

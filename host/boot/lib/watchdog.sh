@@ -722,7 +722,14 @@ watchdog() {
         if [ -f $X/home/fullupdate ] && [ ! -L $X/home/fullupdate ]; then
             rm -f $X/home/fullupdate; : > $X/ctl/fullupdate; t "desktop request 'fullupdate' via the fallback file (command listener did not take it)"
         fi
-        if [ -f $X/ctl/diag ]; then rm -f $X/ctl/diag; ( diag_save; touch $X/ctl/diag.done && chmod 644 $X/ctl/diag.done 2>/dev/null ) </dev/null >>$LOG 2>&1 & fi
+        if [ -f $X/ctl/diag ]; then
+            rm -f $X/ctl/diag
+            if mkdir "$W/diag.lock" 2>/dev/null; then
+                ( trap 'rmdir "$W/diag.lock" 2>/dev/null || true' EXIT; diag_save; touch $X/ctl/diag.done && chmod 644 $X/ctl/diag.done 2>/dev/null ) </dev/null >>$LOG 2>&1 &
+            else
+                t "diag_save already running, skipping concurrent request"
+            fi
+        fi
         [ -f $X/ctl/fullupdate ] && { rm -f $X/ctl/fullupdate; type do_fullupdate >/dev/null 2>&1 && do_fullupdate; }
         [ -f $X/ctl/stop ] && { rm -f $X/ctl/stop; do_stop; }
         [ -f $X/ctl/restart ] && { rm -f $X/ctl/restart; do_restart; }
