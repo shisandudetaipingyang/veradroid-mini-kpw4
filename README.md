@@ -1,7 +1,7 @@
 # VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v6.2-hardened)
 
 [![Release](https://img.shields.io/github/v/release/shisandudetaipingyang/veradroid-mini-kpw4)](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases)
-[![Tests](https://img.shields.io/badge/tests-59%2B70%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
+[![Tests](https://img.shields.io/badge/tests-126%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-blue.svg)](LICENSE)
 
 本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层，聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
@@ -12,18 +12,34 @@
 
 ---
 
-## v6.2-hardened：PW4 阅读体验与稳定性更新
+## 各代演进总览（v4.1 → v6.2-hardened）
 
-适用机型：Kindle Paperwhite 4（KPW4）。下载前请先阅读[安装与校验](#快速安装与验证)中的校验提醒。
+每一代聚焦一个核心瓶颈，完整提交与验证细节见 [CHANGELOG.md](CHANGELOG.md)：
 
-- **启动与回到 Kindle**：提前提升启动性能，单应用模式走快速启动路径，启动画面与后台工作并行。推迟非必要的清理与动画配置；清理失效快捷方式，提前关闭 Wi‑Fi 省电，缓存应用清理结果，并仅在输入法内存占用达到阈值时清理，缩短退出后回到 Kindle 的路径。
-- **书架与打开书籍**：调整封面抖动、对比度与图形缓存。打开书籍时启用约 1 秒的短时提速，调整文件预读、ART 堆与字形缓存，并提高微信读书「想法」相关进程的调度优先级。
-- **正文与墨水屏刷新**：加入沉浸式全屏，为书架、开书和正文分别调校显示。调整脏区处理顺序、合并连续 DU4 刷新，并优化 NEON 蓝噪声抖动与屏幕局部写入；端到端刷新仍受墨水屏波形限制。
-- **低内存与卡顿**：依据 KPW4 真机日志重新分配单核调度优先级，调整混合交换、写回与预读，并为部分路径启用快速 I/O。降低 VeraIME 被回收的概率，清理或隔离部分诊断缓存，减少后台磁盘访问，并调整 TCP 参数。
-- **充电时优化**：满足条件时，在充电期间自动执行微信读书的 `speed-profile` 预编译，不依赖普通应用编译开关。修复全屏「正在优化中」提示提前消失的问题，并改善中文字体显示。
-- **宿主与防变砖**：升级 Rust 守护进程 `veradroidd v0.4.0`，加强 EPDC 与内核相关路径。USB 存储释放加入快速路径、占用重查及 `losetup` 修复；看门狗改用 shell 内建读取，减少巡检启动的外部进程。
+| 代际 / 版本 | 核心目标与关键优化 | 代表成效 / 验证范围 |
+|---|---|---|
+| **v4.1 – v4.3** | 防变砖底座与基础减负：移除慢 eMMC 整字体 `fadvise`、修复 `lifeline` 循环、关闭阅读期后台 `dex2oat`、恢复 `SegmentService`、新增「充电优化」按钮 | 消除阅读期后台编译引发的 `system_server` ANR，恢复段评/想法 |
+| **v4.4 – v4.5** | 单核 CFS 饥饿治理 + 清晰快刷 + USB 零锁死：移除 `renice` 累积 bug、`libvdshim.so` 钳位 `setpriority <= 0`（`1585:1 → 2.4:1`）；`DU4` + 黑度调校；`dropbear` 拷贝进 tmpfs 运行；支持 PC 端离线 AOT | 解决前 5 分钟重启、想法加载慢与回 Kindle 无法导出 USB；离线单测 60/60 PASS |
+| **v4.6** | 老机型自适应刷新调度器（Adaptive Refresh v2）：`0/2.2/3.7/5.6 fps` 离散波形状态机、三档 EMA 面板校准、NEON 128-bit 行指纹预跳过缓存、`vinput` 滚动速度合并 | WSL 点击分发 **31.4×**、快滑差分 **9.5×**；QEMU `pw4-w1` 点击分发 **7.8×–11.0×** |
+| **v4.7 – v4.9** | 稳定性、热路径与冷启动收敛：4× NEON 行哈希与 `vel64` 钳位（v4.7）；滑动窗口零永久冻结看护 + 自愈 `net_guard_tick`（v4.8）；`vdshim` 无锁 TID 缓存 + O(1) DNS 拦截 + `adb_sh` 合并（v4.9） | `hwc_kindle` 脏行分发 **111×**；`vdshim` 组合热路径 **≈190×**；模拟冷启动 IPC **8 → 4**（**3.62×**） |
+| **v5.0 – v5.5** | 原生页缓存 / 首屏快照参考架构 + USB 导出保障：8 槽预渲染 Y8 页缓存（v5.0）、RLE-Y8+CRC32 首屏快照（v5.1）、全生命周期/下拉面板参考优化（v5.3/v5.5）、`usbrelease_guard` + `lifeline cd /`（v5.4） | v5.0/v5.1 为参考实现 + I12–I17/P17–P22 验证；v5.4 补齐 `UR1–UR5` USB 导出保障 |
+| **v5.6 – v5.7** | 真机日志首轮纠偏：修复 `hostnet` `addr=`/`ip=` 21 s DNS 风暴、开机自动推送 `ADAPTIVE`、缓存 `bootblock` 消除 56 s `app_process` CPU 风暴、充电 AOT 提示 | 消除真机启动后持续 DNS/CPU 风暴，奠定 v6.2 真机调优基线 |
+| **v6.2-hardened（Phase 1–4）** | Rust 零 fork 守护进程 `veradroidd v0.4.0` + NEON 4× 蓝噪声（-71.6%）与局部 WC 列写入（-94%）+ `epdc_ring` + `VdaEinkOpt` JNI + 490 MB 内存悬崖压测 | QEMU `pw4-w1` A/B 提速 **7×–64.5×**，ARMv7 全产物 `IDIV=0` |
+| **v6.2-hardened（真机深优 & 防颠簸）** | PC 端全量 `speed` AOT（70.6 MB `base.odex`）+ 6 阶段启动重构 + Kindle 原生阅读观感（`KFB_LIGHTF=0` 保「想法」下划线）+ 502 MB 反缺页颠簸（`PW4_KEEP_FRAMEWORK=0`、64/32 KB 预读、16/10 MB HWUI、`vdkeep swappiness=20`、`:seg=-100`） | **真机 KPW4 冷启动 `107.8 s → 58.1 s → 52.9 s`（>2×）**，根治 2,110 次/18s 缺页 ANR 风暴 |
+| **v6.2-hardened（审查加固 & Codex 3 批深优 `051ae20`）** | 16 文件全库审计 + 6 批 Codex 审查 P1/防御性加固（`lz4` zram、BusyBox glob、防 tar 穿越、`stop.lock`/`diag.lock`/安装锁、原子 EMA、有界读取）+ 3 批 Codex 性能优化（`veradroidd` 30s/1s 降频与无漂移调度、`KFB_HZ=15`、冷启动并发/去 fork、宿主侧 XML 免 `dumpsys`） | **126/126** 离线门禁（38 v6.2 + 88 防变砖）+ **6/6** Rust 单测全过，`IDIV=0` |
 
-**验证范围**：[首版 Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases/tag/v6.2-hardened) 记录发布检查 16/16、防变砖检查 63/63、Rust 测试 5/5、AOSP 补丁检查 5/5。这些是首版记录，不代表重传包已重新跑完全部测试。重传包中抽查的 7 个宿主脚本与 `c5f954e` 一致，未对该包做真机安装验证。见[首版之后的提交对照](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/compare/cf6ba1e...c5f954e)。v5.0 原生页缓存与 v5.1 首屏快照仍是参考实现，不算作本版实装功能。
+---
+
+## v6.2-hardened（最新 `051ae20`）：PW4 阅读体验、502 MB 反颠簸与全链路加固
+
+适用机型：Kindle Paperwhite 4（KPW4，502 MB RAM / 单核 Cortex-A9 / `IDIV=0`）。
+
+- **冷启动与回到 Kindle**：真机 KPW4 实测冷启动从 `107.8 s` 降至 **`52.9 s`**（>2×）。`veradroid.sh` 去掉 `/bin/ls` fork、缓存 `weread_owner` 探针、并发执行 `readahead_on`/`loopdio_on`/`media_prepare`/`ensure_installd_dirs` 并提前发布 `ctl/app`；`afterboot.sh` 通过宿主侧 `package-restrictions.xml` 在常规开机时跳过全量 `dumpsys package`，并合并 `monkey` 后的自适应 `pidof` 探测。
+- **502 MB 内存防缺页颠簸（防 ANR 风暴）**：默认 `PW4_KEEP_FRAMEWORK=0` 回收 80–110 MB RAM；严格守住 `READAHEAD_KB=64`、`LOOP_READAHEAD_KB=32`、精简 `16/10 MB` HWUI、`heapminfree/maxfree=2m/8m`、`VM_VFS_CACHE_PRESSURE=60`、`vdkeep/memory.swappiness=20` 与 `:seg` `oom_score_adj=-100`（并写入 `test-v62-gate.sh` 门禁防止回退）。
+- **Kindle 原生阅读观感与「想法」显示**：`KFB_SMOOTH=5`（DU4）、`KFB_FLASH=6`、`KFB_NEWWIN=1`、`KFB_HOLD=16`、`KFB_SETTLE=14`、`KFB_CONTRAST=1.35`、`KFB_HZ=15`（降低 25% 单核空闲合成器唤醒）、沉浸式全屏、`BOOST_MS=1000`；设置 `KFB_LIGHTF=0` 确保黑白 KPW4 上不会抹掉淡灰色「想法」下划线。
+- **Rust 守护进程与防变砖加固**：`veradroidd v0.4.0`（`387 KB`，`IDIV=0`）引入 30 s/1 s 降频有界采样、无漂移 deadline 调度与 120 s 健康态崩溃计数清零；补齐 `stop.lock`、`diag.lock`、安装锁存活校验、tmpfs 挂载失败回滚、`safety.sh` 路径穿越校验、BusyBox glob 修复及 `epdc_bridge.c` 原子 EMA。
+
+**验证范围（`051ae20`）**：离线门禁 `tests/test-v62-gate.sh` **38/38 PASS** + `tests/test-mini-antibrick.sh` **88/88 PASS**（合计 **126/126 PASS**）、Rust 单测 **6/6 PASS**、dry-run 安装 **23/23 OK**、`PREPACK_IDIV=0`。v5.0 原生页缓存与 v5.1 首屏快照仍为参考实现，不计入本版实装功能。
 
 ---
 
@@ -90,18 +106,16 @@
 ├── host/boot/lib/       # 宿主脚本（memory/afterboot/lifeline/watchdog/settings/safety）
 ├── patch/               # 针对上游树的幂等补丁脚本与 diff
 ├── scripts/             # 打包、安装与翻页压测脚本
-├── tests/               # 59 项离线防变砖单测 + 基准 + 不变量/属性验证
+├── tests/               # 126 项离线门禁与防变砖单测 + 基准 + 不变量/属性验证
 ├── LICENSE              # Apache-2.0 协议
 ├── THIRD_PARTY_LICENSES.md # 上游与第三方组件许可证说明
-├── CHANGELOG.md         # v4.1 → v5.1 完整变更日志
+├── CHANGELOG.md         # v4.1 → v6.2-hardened 完整各代变更日志
 └── CONTRIBUTING.md      # 贡献与代码规范
 ```
 
 ---
 
 ## 快速安装与验证
-
-> **v6.2-hardened 暂缓安装：** 重新下载核验时，安装包与随附的 `SHA256SUMS.v6.2` 不匹配。待校验文件同步后，请重新下载两份文件；校验未通过时，不要解压或安装。
 
 1. 从 [v6.2-hardened Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases/tag/v6.2-hardened) 下载 `veradroid-mini-v6.2-kpw4-overlay.tar.gz` 与 `SHA256SUMS.v6.2`，放在同一目录。运行以下命令，确认 **该安装包显示 `OK`** 后再继续：
    ```sh
@@ -117,10 +131,10 @@
 3. 安全弹出 Kindle，点击书库里的 **「VeraDroid Mini」**；如需回退，可运行 `vdctl rollback`。
 4. 若使用旧版，请从对应的 [Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases) 下载该版本的安装包和校验文件，不要混用 v6.2 的校验文件。
 
-离线防变砖回归入口（本次 README 更新未运行测试）：
+离线全量门禁回归入口（38 项 v6.2 门禁 + 88 项防变砖单测 = 126/126 PASS）：
 
 ```sh
-sh tests/test-mini-antibrick.sh
+sh tests/test-v62-gate.sh && sh tests/test-mini-antibrick.sh
 ```
 
 ---

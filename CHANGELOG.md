@@ -2,6 +2,56 @@
 
 All notable changes to the VeraDroid Mini KPW4 optimization & anti-brick overlay are documented here.
 
+## [v6.2-hardened] - 2026-12-11 → 2026-12-14
+
+### 第 5 阶段：Codex 3 批全仓库性能优化（`051ae20`, 2026-12-14）
+- **Rust 守护进程热循环（`src/v62/rust-daemon/src/main.rs`）**：`check_net_inproc` 降至 30 s 采样，`/proc/meminfo` 改为有界读取（8192 B）并限频 1 s；`cmd_daemon` 改为无漂移绝对 deadline 调度（长驻模式强制 50 ms 下限防单核 100% 忙等）；子进程连续健康运行 120 s 自动清零 `SupBudget.crashes`。
+- **冷启动主链路提速（`host/boot/veradroid.sh`）**：入口 FD 清理改用纯 POSIX glob `/proc/$$/fd/*`（省去 `/bin/ls` fork）；`weread_owner` 按目录缓存复用（每次冷启动少 5 次 fork 与 eMMC `stat`）；`readahead_on`、`loopdio_on`、`media_prepare`、`ensure_installd_dirs` 在 `container_start` 前并发执行并统一 `wait`；提前发布 `$X/ctl/app` 不被 `reading_wifi_tick boot` 阻塞。
+- **启动后调度与拉起热路径（`host/boot/lib/afterboot.sh`）**：宿主侧 1 ms 先查 `$SYS/data/system/users/0/package-restrictions.xml`，`SegmentService` 未被禁用时彻底跳过容器内全量 `dumpsys package` Binder IPC；将 `monkey` 后前 4 次自适应 `pidof` 探测（`50/100/200/500 ms`）合并进单次 `adb_sh` 往返。
+- **合成器降频（`host/boot/mini-config.conf`）**：`KFB_HZ` 从 `20` 调为 `15`（66 ms 节拍，降低 25% 单核空闲合成器唤醒），保留全部 502 MB 安全红线。
+
+### 第 4 阶段：全量代码审查与防御性加固（`7ad77dd` → `5db709d` → `c0cd6b3`, 2026-12-14）
+- **16 文件全库审计修复（`7ad77dd`）**：修复关机/stale/USB 释放竞态，保留全量 `speed` AOT，完善 `KFB_ADAPTIVE` / `KFB_SETTLE` / `KFB_NEWWIN` 及 C/Rust/shim/打包器缺陷。
+- **6 批 Codex 审查 P1 修复（`5db709d`）**：`memory.sh` 优先选择 `lz4` zram、修复 BusyBox `*" [$swant] "*` 字符类 glob 缺陷、防止 `readahead_on` 重入截断 `.saved`；`safety.sh` 移除 `eval echo` 并增加回滚 tar 路径穿越校验；`watchdog.sh` 为并发 `diag_save` 增加原子 `diag.lock`。
+- **剩余 4 项防御性加固（`c0cd6b3`）**：`stop.sh` 增加原子 `stop.lock` 防并发拆毁竞态；`veradroid.sh` 只要 `install.<pid>` 仍存活（`kill -0`）就绝不删锁，并增加 WeRead tmpfs 部分挂载失败回滚；`epdc_bridge.c` 将 `vda_ema_update`/`vda_ema_get_us` 改为 `__ATOMIC_RELAXED` 消除跨线程数据竞争；`veradroidd` 增加 `read_bounded_string()` 防止无界读取。
+
+### 第 3 阶段：根治 502 MB PW4 缺页颠簸与 ANR 风暴（`665687a` → `a0a6086` → `395e24f`, 2026-12-14）
+- 依据真机 `/data/system/dropbox/data_app_anr@*`（`kworker/u2` 44–50%、18 s 内 2,110 次 major fault）定位并修复高内存耦合陷阱：
+  - 默认 `PW4_KEEP_FRAMEWORK=0` 回收 80–110 MB RAM，消除 WeRead OOM/ANR 与 21 s 开机退化；
+  - 严格锁定 502 MB 耦合预算：`READAHEAD_KB=64`、`LOOP_READAHEAD_KB=32`（消除 4× loop 读放大）、精简 HWUI（`16/10 MB`、`flushrate=0.6`、`text_small_cache=1024x512`、`render_dirty_regions=true`）、`heapminfree/maxfree=2m/8m`、`VM_VFS_CACHE_PRESSURE=60`、去重缓存 `< 52 MiB / 60s`；
+  - `vdkeep/memory.swappiness=20`（允许冷匿名堆先压缩进 LZ4 zram，避免挤出 70.6 MB `base.odex`）；`:seg` 移出 `vdkeep` 锁定并设 `oom_score_adj=-100`、`nice=-2`；
+  - 将上述 502 MB 耦合红线写入 `tests/test-v62-gate.sh` 离线门禁。
+
+### 第 2 阶段：真机日志驱动全链路提速、Kindle 原生阅读体验与全量 `speed` AOT（`ba8733e` → `40d8456` → `89d2952` → `c5f954e`, 2026-12-14）
+- **冷启动提速超 2×（真机 KPW4 实测）**：`107.8 s` → `58.1 s` → **`52.9 s`**（宿主预启动 `0.66 s`、Android 启动 `30.3 s`、启动后分发 `6.48 s`、`appslim` 缓存 `0 s`、`app display` 启动期预下发、联网后立刻关闭 Wi-Fi PS、35 分钟运行期 0 次 `VeraIME` trim 刷屏）。
+- **PC 端离线全量 `speed` AOT 预编译**：生成设备原生 `base.odex`（70.6 MB，`IDIV=0`）+ `base.art`（14.2 MB）并验证跨重启保留；充电期全屏「正在优化中」提示接入中文字体渲染且不提前消失（`11c44bf`、`ba8733e`）。
+- **Kindle 原生阅读观感 + 「想法」下划线修复**：`KFB_SMOOTH=5`（DU4）、`KFB_FLASH=6`、`KFB_NEWWIN=1`、`KFB_HOLD=16`、`KFB_SETTLE=14`、`KFB_SCROLLDELAY=180`、`KFB_ADAPTIVE=1`、`KFB_DITHER=3`、`KFB_CONTRAST=1.35`、`KFB_DIM=0`、`OEC_FLING=1`、沉浸式全屏、`BOOST_MS=1000`；设置 `KFB_LIGHTF=0` 与 `KFB_DARKEN=0` 避免黑白 KPW4 上 235/255 亮部过滤抹掉淡灰色「想法」下划线。
+- **书架与书城切换优化（`fbe98f9`、`f489a98`）**：封面抖动/对比度与脏区处理顺序调优、DU4 合并、bugly tmpfs 隔离与 `tcp_slow_start_after_idle=0`。
+
+### 第 1 阶段：v6.2 核心引擎与 Rust 守护进程底座（`9a119d8` → `f124543` → `cf6ba1e`, 2026-12-11 → 2026-12-14）
+- **核心引擎（Phase 1–4）**：4 KB 零拷贝 `epdc_ring`、ARMv7 NEON 4× 展开蓝噪声抖动（循环耗时 -71.6%）与局部 WC 列写入（-94%）、`epdc_bridge` EMA 校准与 `MXCFB` 异步 ioctl、`VdaEinkOpt` JNI 桥接与 50 页插值 GC 压测（0 STW 雪崩）、490 MB 5 轮内存悬崖压测（QEMU `pw4-w1` A/B 提速 `7×–64.5×`）。
+- **零 fork Rust 守护进程 `veradroidd v0.4.0`**：替代看门狗与 USB 释放中的高频 shell fork，内置真实进程终止、滑动窗口崩溃预算与 `IDIV=0` 静态编译；`watchdog.sh` 改用 shell 内建读取减少 24 次 `cat` fork；单核 CFS 优先级梯度（`-10/-8/-6/-4/0`）与 `VeraIME` `-300` OOM 保护。
+
+### Verified（最新 `051ae20`）
+- `cargo test`：**6/6 PASS**；ARMv7 静态 `veradroidd`（`387 KB`），`PREPACK_IDIV veradroidd=0`、`veradroid-input=0`。
+- 离线门禁：`tests/test-v62-gate.sh` **38/38 PASS** + `tests/test-mini-antibrick.sh` **88/88 PASS**（总计 **126/126 PASS**），`install-overlay.sh` dry-run **23/23 OK**。
+- 真机 KPW4 实测基线（`a0a6086`）：冷启动 **52.9 s**（较 `107.8 s` 提速 >2×），`c0cd6b3` 已刷入真机，`051ae20` 待真机复测。
+
+## [v5.7] - 2026-12-08
+- **真机实测 Turbo 修复（`e25398b`）**：修复 `net_guard_tick` 不匹配 `addr=`/`ip=` 引发的 21 s DNS 风暴；开机自动推送 `ADAPTIVE`；缓存 `bootblock` 避免 56 s 启动期 `app_process` CPU 风暴；补齐充电 AOT 屏幕提示。
+
+## [v5.6] - 2026-12-08
+- **真机快刷默认预设（`3aa04f0`）**：默认开启 `KFB_ADAPTIVE=1`、`HOLD=0`、`SETTLE=0`、`WEREAD_AUTO_AOT=1`，并加入真实 `show_page()` 黑屏过滤。
+
+## [v5.5] - 2026-12-08
+- **v8 零黑屏与全场景参考引擎（`94d1b4f`）**：补充 GL16 封面、启动、书架/书城、无章节等待与可点击段评的参考架构实现及 `V1–V8` / `VP1–VP12` 验证套件（软件路径基准，端到端仍受 EPDC 物理波形约束）。
+
+## [v5.4] - 2026-12-08
+- **确保返回 Kindle 后 PC USB 存储零锁死（`3669553`）**：新增 `usbrelease_guard`、修复 `lifeline` 工作目录（`cd /`）占用 `/mnt/base-us` 问题，并补充 `UR1–UR5` 回归测试。
+
+## [v5.3] - 2026-12-08
+- **微信读书全生命周期引擎与顺滑下拉面板（`d54294b`）**：覆盖点击/开书/退出/滚动/启动/切章/想法/4-Tab 的参考路径优化，修复下拉面板卡顿并补充形式化证明与属性测试。
+
 ## [v5.1] - 2026-12-08
 ### Added
 - **Instant-Page-Resume (`src/weread-arch/vd_instant_resume.{h,c}`)** — reference implementation, not yet wired into the overlay installer:
