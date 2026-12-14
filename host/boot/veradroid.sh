@@ -123,7 +123,7 @@ installer_leftovers() {
     for il_d in /mnt/base-us/veradroid-mini/state/install.[0-9]*; do
         [ -d "$il_d" ] || continue
         il_p=${il_d##*.}; case "$il_p" in *[!0-9]*) continue ;; esac
-        kill -0 "$il_p" 2>/dev/null && [ -n "$(find "$il_d" -mmin -2 2>/dev/null | head -1)" ] && continue   # 无锁的老安装器还在写
+        kill -0 "$il_p" 2>/dev/null && continue   # Never delete a live installer's temp dir even if I/O-stalled
         il_mb=$(du -sm "$il_d" 2>/dev/null | cut -f1)
         case "$il_d" in /mnt/base-us/veradroid-mini/state/install.[0-9]*) rm -rf "$il_d" && t "removed an interrupted installer's temp dir $il_d (${il_mb:-?} MB)" ;; esac
     done
@@ -357,6 +357,7 @@ if [ "${SINGLE_APP:-}" = "com.tencent.weread.eink" ] && [ -d "$SYS/data/data/com
     _wx_root="$SYS/data/data/com.tencent.weread.eink"
     weread_bugly_prune
     _wx_mounted=""
+    _wx_new_paths=""
     _wx_ready=1
     # Each target occurs once. Scan the mount table once for the whole batch.
     _wx_existing=$(awk '$3 == "tmpfs" {printf " %s ", $2}' /proc/mounts 2>/dev/null) || { _wx_existing=unknown; _wx_ready=0; }
@@ -372,13 +373,21 @@ if [ "${SINGLE_APP:-}" = "com.tencent.weread.eink" ] && [ -d "$SYS/data/data/com
         case "$_wx_u:$_wx_g" in
             [0-9]*:[0-9]*)
                 case "$_wx_u$_wx_g" in *[!0-9]*) _wx_ready=0 ;; *)
-                    mount -t tmpfs -o "size=$_wx_sz,mode=0700,uid=$_wx_u,gid=$_wx_g" tmpfs "$_wx_d" 2>/dev/null &&
-                        _wx_mounted="${_wx_mounted:+$_wx_mounted }$_wx_rel($_wx_sz)" || _wx_ready=0 ;;
+                    if mount -t tmpfs -o "size=$_wx_sz,mode=0700,uid=$_wx_u,gid=$_wx_g" tmpfs "$_wx_d" 2>/dev/null; then
+                        _wx_mounted="${_wx_mounted:+$_wx_mounted }$_wx_rel($_wx_sz)"
+                        _wx_new_paths="${_wx_new_paths:+$_wx_new_paths }$_wx_d"
+                    else
+                        _wx_ready=0
+                    fi ;;
                 esac ;;
             *) _wx_ready=0 ;;
         esac
     done
-    unset _wx_existing
+    if [ "$_wx_ready" != 1 ] && [ -n "$_wx_new_paths" ]; then
+        for _wx_rb in $_wx_new_paths; do umount "$_wx_rb" 2>/dev/null || true; done
+        _wx_mounted=""
+    fi
+    unset _wx_existing _wx_new_paths
     [ -n "$_wx_mounted" ] && t "[turbo] pre-mounted WeRead tmpfs: $_wx_mounted"
     type weread_cache_guard >/dev/null 2>&1 && weread_cache_guard || true
 fi

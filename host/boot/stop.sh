@@ -67,7 +67,21 @@ for m in settings memory memkeep freeze framework input network tester; do . "$V
 
 # 完整的 stop 和下一次启动不能叠在一起：负载高时 stop 可能跑很久，晚到的清理会删掉新一轮的 $W/fw、$W/kfb（kt5 模拟器实测）。
 # veradroid.sh 启动前会等这个 pid 结束。放在 /tmp：$W 里的东西本脚本自己会删。
-if [ -z "$STALE" ]; then echo $$ > /tmp/veradroid-mini-stop.pid; trap 'rm -f /tmp/veradroid-mini-stop.pid' 0; fi
+if [ -z "$STALE" ]; then
+    _st_lock=/tmp/veradroid-mini-stop.lock
+    if ! mkdir "$_st_lock" 2>/dev/null; then
+        _st_op=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null)
+        if [ -n "$_st_op" ] && [ "$_st_op" != "$$" ] && kill -0 "$_st_op" 2>/dev/null &&
+           grep -q 'boot/stop\.sh' "/proc/$_st_op/cmdline" 2>/dev/null; then
+            t "stop: another stop.sh (pid $_st_op) is already running, exiting" >> "$LOG" 2>/dev/null || true
+            exit 0
+        fi
+        rmdir "$_st_lock" 2>/dev/null || true
+        mkdir "$_st_lock" 2>/dev/null || true
+    fi
+    echo $$ > /tmp/veradroid-mini-stop.pid
+    trap 'rm -f /tmp/veradroid-mini-stop.pid; rmdir /tmp/veradroid-mini-stop.lock 2>/dev/null || true' 0
+fi
 # 启动还没做完就叫停（KT5 用户：点了启动 8 秒左右就退出）：以前这里不管还在跑的 veradroid.sh，它照样往下把 Android 起了
 # （模拟器 kt5-5182：stop.sh 在第 8 秒、容器在第 26 秒起来），而本脚本同时在恢复 Kindle 界面——两边各做一半，回 Kindle 要十几分钟。
 # 先结束那个 veradroid.sh（只结束本脚本开始之前就在启动的那个、而且不是本脚本的祖先：veradroid.sh 自己出错时也调本脚本），

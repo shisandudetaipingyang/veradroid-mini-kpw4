@@ -213,13 +213,23 @@ fn cmd_probe_t0_t4(ring_path: &str) -> i32 {
     0
 }
 
+fn read_bounded_string(path: &str, max_bytes: u64) -> Result<String, i32> {
+    let f = fs::File::open(path).map_err(|_| 1)?;
+    let mut buf = String::new();
+    let n = f.take(max_bytes + 1).read_to_string(&mut buf).map_err(|_| 1)?;
+    if (n as u64) > max_bytes {
+        return Err(1);
+    }
+    Ok(buf)
+}
+
 fn check_net_inproc(hostnet_path: &str, iface: &str) -> Result<(HostNet, String), i32> {
-    let text = fs::read_to_string(hostnet_path).map_err(|_| 1)?;
+    let text = read_bounded_string(hostnet_path, 4096)?;
     let hn = HostNet::parse(&text)
         .filter(|net| !net.gw.is_empty() && !net.dns.is_empty())
         .ok_or(1)?;
     let oper_path = format!("/sys/class/net/{}/operstate", iface);
-    let state = fs::read_to_string(&oper_path)
+    let state = read_bounded_string(&oper_path, 64)
         .unwrap_or_else(|_| "unknown".to_string())
         .trim()
         .to_string();

@@ -175,16 +175,18 @@ void vda_ema_update(struct VdaEmaState *ema, uint32_t waveform, uint32_t measure
     } else if (waveform == VDA_WF_GC16 || waveform == VDA_WF_GL16 || waveform == VDA_WF_GLR16) {
         slot = &ema->ema_gc16_us;
     }
-    int32_t delta = (int32_t)measured_us - (int32_t)(*slot);
-    *slot = (uint32_t)((int32_t)(*slot) + (delta >> 2));
+    uint32_t cur = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    int32_t delta = (int32_t)measured_us - (int32_t)cur;
+    uint32_t next = (uint32_t)((int32_t)cur + (delta >> 2));
+    __atomic_store_n(slot, next, __ATOMIC_RELAXED);
 }
 
 uint32_t vda_ema_get_us(const struct VdaEmaState *ema, uint32_t waveform) {
-    if (waveform == VDA_WF_DU) return ema->ema_du_us;
+    if (waveform == VDA_WF_DU) return __atomic_load_n(&ema->ema_du_us, __ATOMIC_RELAXED);
     if (waveform == VDA_WF_GC16 || waveform == VDA_WF_GL16 || waveform == VDA_WF_GLR16) {
-        return ema->ema_gc16_us;
+        return __atomic_load_n(&ema->ema_gc16_us, __ATOMIC_RELAXED);
     }
-    return ema->ema_du4_us;
+    return __atomic_load_n(&ema->ema_du4_us, __ATOMIC_RELAXED);
 }
 
 uint32_t vda_select_waveform(struct VdaBridgeCtx *ctx, const struct VdaBbox *box, uint16_t flags) {
