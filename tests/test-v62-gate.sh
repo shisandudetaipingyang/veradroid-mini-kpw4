@@ -25,10 +25,10 @@ fi
 if grep -qx 'KFB_SMOOTH=2' "$boot/mini-config.conf" &&
    grep -qx 'KFB_DARKEN=1' "$boot/mini-config.conf" &&
    grep -qx 'APP_COMPILE=off' "$boot/mini-config.conf" &&
-   grep -qx 'READAHEAD_KB=128' "$boot/mini-config.conf" &&
-   grep -qx 'LOOP_READAHEAD_KB=128' "$boot/mini-config.conf" &&
+   grep -qx 'READAHEAD_KB=64' "$boot/mini-config.conf" &&
+   grep -qx 'LOOP_READAHEAD_KB=32' "$boot/mini-config.conf" &&
    grep -qx 'BOOST_MS=1000' "$boot/mini-config.conf"; then
-    ok "Mini packer defaults, 128 KiB read-ahead and 1000 ms boost"
+    ok "Mini packer defaults, 64/32 KiB read-ahead and 1000 ms boost"
 else
     fail "Mini packer defaults or boost"
 fi

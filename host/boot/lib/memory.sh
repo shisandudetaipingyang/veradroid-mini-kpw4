@@ -67,8 +67,8 @@ heap_fix() {
         _heap_prop dalvik.vm.heapstartsize "$_hs_start"
         _heap_prop dalvik.vm.heapgrowthlimit $hg
         _heap_prop dalvik.vm.heapsize $hs
-        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-4m}
-        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-12m}
+        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
+        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
         _heap_prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
         _heap_prop dalvik.vm.dex2oat-threads 1
         _heap_prop dalvik.vm.image-dex2oat-threads 1
@@ -116,17 +116,17 @@ reading_hwui_apply() {
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         _heap_prop debug.hwui.render_dirty_regions true
         if [ "${MODEL_SUB:-}" = pw4 ]; then
-            # Allow 10 MiB more for covers and layers across tab switches.
-            _heap_prop ro.hwui.texture_cache_size 24
-            _heap_prop ro.hwui.texture_cache_flushrate 0.75
-            _heap_prop ro.hwui.layer_cache_size 12
+            # Keep 502 MB PW4 HWUI caches lean so 74 MB speed base.odex stays resident without major-fault thrashing.
+            _heap_prop ro.hwui.texture_cache_size 16
+            _heap_prop ro.hwui.texture_cache_flushrate 0.6
+            _heap_prop ro.hwui.layer_cache_size 10
         else
             _heap_prop ro.hwui.texture_cache_size 16
             _heap_prop ro.hwui.layer_cache_size 10
         fi
         _heap_prop ro.hwui.shape_cache_size 2
         _heap_prop ro.hwui.text_small_cache_width 1024
-        _heap_prop ro.hwui.text_small_cache_height 1024
+        _heap_prop ro.hwui.text_small_cache_height 512
         _heap_prop ro.hwui.text_large_cache_width 2048
         _heap_prop ro.hwui.text_large_cache_height 1024
     else
@@ -336,7 +336,7 @@ ksm_restore() {
 vm_tune_on() {
     # Start background writeback earlier and bound bursts on slow eMMC.
     # Favor reuse of thumbnail directory entries and inodes on eMMC.
-    for _vt_kv in "page-cluster:0" "vfs_cache_pressure:${VM_VFS_CACHE_PRESSURE:-40}" "dirty_background_ratio:${VM_DIRTY_BG_RATIO:-3}" "dirty_ratio:${VM_DIRTY_RATIO:-10}"; do
+    for _vt_kv in "page-cluster:0" "vfs_cache_pressure:${VM_VFS_CACHE_PRESSURE:-60}" "dirty_background_ratio:${VM_DIRTY_BG_RATIO:-3}" "dirty_ratio:${VM_DIRTY_RATIO:-10}"; do
         _vt_k=${_vt_kv%%:*}; _vt_v=${_vt_kv#*:}; _vt_f=/proc/sys/vm/$_vt_k
         [ -w "$_vt_f" ] || continue
         # Writing a ratio would silently clear the corresponding byte limit.
@@ -617,7 +617,7 @@ cpu_gov_tune_restore() {
 # 到界面可见 8.5–9.2 s -> 5.9–6.3 s；Android 开机 15.8 s -> 12.9 s。128 和 256/512/1024 没有差别，取最小的。
 # KPW4 双层缓存限制预读，允许下调；原值记在内存盘里，stop 时恢复。
 readahead_on() {
-    [ "${READAHEAD_KB:-128}" -gt 0 ] 2>/dev/null || return 0
+    [ "${READAHEAD_KB:-64}" -gt 0 ] 2>/dev/null || return 0
     : > $W/readahead.saved
     : > $W/iosched.saved
     # 4.1 内核（PW4 / 入门款 2019 / Oasis 2 / 3）的 eMMC 走 falcon_blk，叫 mmcblk1 / mmcblk2，不是 mmcblk0
@@ -626,8 +626,8 @@ readahead_on() {
         case "$b" in */loop*) [ -s "$b/loop/backing_file" ] || continue ;; esac
         f=$b/queue/read_ahead_kb
         if [ -w "$f" ]; then
-            ra=${READAHEAD_KB:-128}
-            case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-128} ;; esac
+            ra=${READAHEAD_KB:-64}
+            case "$b" in */loop*) ra=${LOOP_READAHEAD_KB:-32} ;; esac
             if read -r old < "$f" && [ -n "$old" ] && [ "$old" != "$ra" ]; then
                 echo "$b $old" >> "$W/readahead.saved" && echo "$ra" > "$f" 2>/dev/null || :
             fi
@@ -862,7 +862,8 @@ loopdio_restore() { return 0; }
 # Android 冻着（返回 Kindle / 屏保）时不丢，30 秒才看一次。
 memory_pressure() {
     # Missing/invalid MemAvailable is not evidence of pressure.
-    awk '/^MemAvailable:/ {low = ($2 ~ /^[0-9]+$/ && $2 < 92160); exit}
+    # Only drop backing-file cache below 52 MiB to avoid major-fault thrashing of 74 MB speed base.odex.
+    awk '/^MemAvailable:/ {low = ($2 ~ /^[0-9]+$/ && $2 < 53248); exit}
          END {exit !low}' "${LMK_MEMINFO:-/proc/meminfo}"
 }
 
@@ -887,11 +888,11 @@ dedup_start() {
         while [ -f $W/pid ]; do
             if [ -f $W/frozen ] || [ -f $W/saver_frozen ]; then sleep 30; continue; fi
             memory_pressure && "$VD/bin/vdloopdio" --drop "$SYSTEM_IMG" $bk 2>/dev/null
-            sleep "${CACHE_DEDUP_S:-30}"
+            sleep "${CACHE_DEDUP_S:-60}"
         done
     ) </dev/null >/dev/null 2>&1 &
     echo $! > $W/dedup.pid
-    t "cache dedup: check every ${CACHE_DEDUP_S:-30}s, drop duplicates below 90 MiB available"
+    t "cache dedup: check every ${CACHE_DEDUP_S:-60}s, drop duplicates below 52 MiB available"
 }
 dedup_stop() {
     p=$(cat $W/dedup.pid 2>/dev/null); rm -f $W/dedup.pid

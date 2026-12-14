@@ -392,8 +392,8 @@ grep -q '_sq_mt' "$_V44_HS/lib/memory.sh" && ok "v4.4: vdsqueeze 512MB gate" || 
 grep -q 'pruned bloated bugly_db_' "$_V44_HS/lib/afterboot.sh" && ok "v4.4: bugly_db prune in afterboot" || notok "v4.4: bugly_db prune in afterboot"
 grep -q '\$VD/bin/dropbearkey' "$_V44_HS/lib/lifeline.sh" && ok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey" || notok "v4.4: lifeline_hostkey checks VD/bin/dropbearkey"
 if [ -f "$_V44_HS/mini-config.conf" ]; then
-    grep -q '^READAHEAD_KB=128$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=128" || notok "v4.4: READAHEAD_KB=128"
-    grep -q '^LOOP_READAHEAD_KB=128$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=128" || notok "v4.4: LOOP_READAHEAD_KB=128"
+    grep -q '^READAHEAD_KB=64$' "$_V44_HS/mini-config.conf" && ok "v4.4: READAHEAD_KB=64" || notok "v4.4: READAHEAD_KB=64"
+    grep -q '^LOOP_READAHEAD_KB=32$' "$_V44_HS/mini-config.conf" && ok "v4.4: LOOP_READAHEAD_KB=32" || notok "v4.4: LOOP_READAHEAD_KB=32"
     grep -q '^G_EDGE_SENS=0$' "$_V44_HS/mini-config.conf" && ok "v4.5: narrow edge strip G_EDGE_SENS=0" || notok "v4.5: narrow edge strip G_EDGE_SENS=0"
 fi
 if [ -f "$V4_STAGE/libvdshim.so" ]; then
@@ -498,16 +498,16 @@ if (
     unset HEAP_MINFREE HEAP_MAXFREE HEAP_GROWTH HEAP_SIZE HEAP_START
     model_prop_fix() { :; }
     heap_fix
-    for kv in heapstartsize=24m heapgrowthlimit=128m heapsize=192m heapminfree=4m heapmaxfree=12m; do
+    for kv in heapstartsize=24m heapgrowthlimit=128m heapsize=192m heapminfree=2m heapmaxfree=8m; do
         grep -Fxq "dalvik.vm.$kv" "$prop" || exit 1
     done
     reading_hwui_apply
     grep -Fxq 'ro.hwui.text_small_cache_width=1024' "$prop" &&
-        grep -Fxq 'ro.hwui.text_small_cache_height=1024' "$prop" || exit 1
+        grep -Fxq 'ro.hwui.text_small_cache_height=512' "$prop" || exit 1
     grep -qx 'debug.hwui.render_dirty_regions=true' "$prop" &&
-        grep -Fxq 'ro.hwui.texture_cache_size=24' "$prop" &&
-        grep -Fxq 'ro.hwui.texture_cache_flushrate=0.75' "$prop" &&
-        grep -Fxq 'ro.hwui.layer_cache_size=12' "$prop" &&
+        grep -Fxq 'ro.hwui.texture_cache_size=16' "$prop" &&
+        grep -Fxq 'ro.hwui.texture_cache_flushrate=0.6' "$prop" &&
+        grep -Fxq 'ro.hwui.layer_cache_size=10' "$prop" &&
         grep -qx 'ro.hwui.text_large_cache_width=2048' "$prop" &&
         grep -qx other=keep "$prop" || exit 1
     unset READAHEAD_KB LOOP_READAHEAD_KB
@@ -515,16 +515,16 @@ if (
     loop=$W/block/loop0/queue
     mkdir -p "$mmc" "$loop" "$W/block/loop0/loop" || exit 1
     echo data.img > "$W/block/loop0/loop/backing_file"
-    echo 64 > "$mmc/read_ahead_kb"
-    echo 32 > "$loop/read_ahead_kb"
+    echo 128 > "$mmc/read_ahead_kb"
+    echo 128 > "$loop/read_ahead_kb"
     readahead_on
-    grep -qx 128 "$mmc/read_ahead_kb" && grep -qx 128 "$loop/read_ahead_kb" || exit 1
-    readahead_restore
     grep -qx 64 "$mmc/read_ahead_kb" && grep -qx 32 "$loop/read_ahead_kb" || exit 1
+    readahead_restore
+    grep -qx 128 "$mmc/read_ahead_kb" && grep -qx 128 "$loop/read_ahead_kb" || exit 1
     unset VM_VFS_CACHE_PRESSURE
     echo 100 > "$W/vm/vfs_cache_pressure"
     vm_tune_on
-    grep -qx 40 "$W/vm/vfs_cache_pressure" || exit 1
+    grep -qx 60 "$W/vm/vfs_cache_pressure" || exit 1
     VM_VFS_CACHE_PRESSURE=65
     vm_tune_on
     grep -qx 65 "$W/vm/vfs_cache_pressure" || exit 1
@@ -743,12 +743,12 @@ if (
 if (
     . "$_lib/memory.sh"
     LMK_MEMINFO=$TMPROOT/meminfo
-    echo 'MemAvailable: 92160 kB' > "$LMK_MEMINFO"
+    echo 'MemAvailable: 53248 kB' > "$LMK_MEMINFO"
     memory_pressure && exit 1
-    echo 'MemAvailable: 92159 kB' > "$LMK_MEMINFO"
+    echo 'MemAvailable: 53247 kB' > "$LMK_MEMINFO"
     memory_pressure && grep -q 'memory_pressure && .*vdloopdio.*--drop' "$_lib/memory.sh" &&
-        grep -Fq 'CACHE_DEDUP_S:-30' "$_lib/memory.sh"
-); then ok "dedup checks every 30s below 90 MiB"; else notok "dedup pressure gate"; fi
+        grep -Fq 'CACHE_DEDUP_S:-60' "$_lib/memory.sh"
+); then ok "dedup checks every 60s below 52 MiB"; else notok "dedup pressure gate"; fi
 if (
     fake=$TMPROOT/protect
     mkdir -p "$fake/42" "$fake/43" "$fake/44"
