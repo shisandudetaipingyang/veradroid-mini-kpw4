@@ -371,17 +371,36 @@ fn cmd_daemon(interval_ms: u64, max_ticks: u64, sup_cmd: &[String]) -> i32 {
     let mut tick = 0u64;
     let mut child: Option<Child> = None;
     let mut net_ok_ticks = 0u64;
+    let mut next_net_check_ms = 0u64;
+    let mut next_mem_check_ms = 0u64;
+    let mut last_net_ok = false;
+    let mut avail_mb = 0u64;
+    let effective_interval = if interval_ms == 0 && max_ticks == 0 {
+        50
+    } else {
+        interval_ms
+    };
+    let period = Duration::from_millis(effective_interval);
+    let mut next_deadline = Instant::now();
 
     loop {
         tick += 1;
         let now_ms = start.elapsed().as_millis() as u64;
 
-        /* Zero-fork in-process net-check + mem-status */
-        if check_net_inproc("/dev/shm/veradroid-mini/kfb/hostnet", "wlan0").is_ok() {
+        /* Zero-fork in-process net-check (30s cadence) + bounded mem-status (1s cadence) */
+        if now_ms >= next_net_check_ms {
+            last_net_ok =
+                check_net_inproc("/dev/shm/veradroid-mini/kfb/hostnet", "wlan0").is_ok();
+            next_net_check_ms = now_ms.saturating_add(30_000);
+        }
+        if last_net_ok {
             net_ok_ticks += 1;
         }
-        let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-        let avail_mb = parse_meminfo_kb(&text, "MemAvailable:") >> 10;
+        if now_ms >= next_mem_check_ms {
+            let text = read_bounded_string("/proc/meminfo", 8192).unwrap_or_default();
+            avail_mb = parse_meminfo_kb(&text, "MemAvailable:") >> 10;
+            next_mem_check_ms = now_ms.saturating_add(1_000);
+        }
 
         /* Real child supervision with sliding-window SupBudget */
         if !sup_cmd.is_empty() {
@@ -392,7 +411,15 @@ fn cmd_daemon(interval_ms: u64, max_ticks: u64, sup_cmd: &[String]) -> i32 {
                         child = None;
                         budget.record_crash(now_ms)
                     }
-                    Ok(None) => false,
+                    Ok(None) => {
+                        if budget.crashes > 0
+                            && now_ms.saturating_sub(budget.window_start_ms) >= 120_000
+                        {
+                            budget.crashes = 0;
+                            budget.window_start_ms = now_ms;
+                        }
+                        false
+                    }
                     Err(_) => false,
                 },
             };
@@ -420,8 +447,14 @@ fn cmd_daemon(interval_ms: u64, max_ticks: u64, sup_cmd: &[String]) -> i32 {
             );
             return 0;
         }
-        if interval_ms > 0 {
-            thread::sleep(Duration::from_millis(interval_ms));
+        if effective_interval > 0 {
+            next_deadline += period;
+            let now = Instant::now();
+            if next_deadline > now {
+                thread::sleep(next_deadline - now);
+            } else {
+                next_deadline = now;
+            }
         }
     }
 }

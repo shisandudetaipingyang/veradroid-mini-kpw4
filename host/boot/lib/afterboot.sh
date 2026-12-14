@@ -508,12 +508,16 @@ single_app_boot() {
     # Batch pre-launch guards (SegmentService, optional audio stop) + pidof/monkey dispatch into 1 adb_sh round-trip.
     _sa_cmd=""
     if [ "$SINGLE_APP" = "com.tencent.weread.eink" ]; then
-        _sa_cmd="( dumpsys package com.tencent.weread.eink 2>/dev/null | awk '/disabledComponents:/{f=1;next} f && /:/{f=0} f && /SegmentService/{ok=1;exit} END{exit !ok}' && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 ) || true; "
+        _sa_pr="$SYS/data/system/users/0/package-restrictions.xml"
+        # Fast host-side XML check avoids full dumpsys package Binder IPC on normal boots when SegmentService is not disabled.
+        if [ ! -f "$_sa_pr" ] || grep -q 'SegmentService' "$_sa_pr" 2>/dev/null; then
+            _sa_cmd="( dumpsys package com.tencent.weread.eink 2>/dev/null | awk '/disabledComponents:/{f=1;next} f && /:/{f=0} f && /SegmentService/{ok=1;exit} END{exit !ok}' && pm enable com.tencent.weread.eink/com.tencent.weread.reader.segment.aidl.SegmentService >/dev/null 2>&1 ) || true; "
+        fi
     fi
     if [ "${SINGLE_APP_AUDIO:-1}" != 1 ]; then
         _sa_cmd="${_sa_cmd}stop audioserver; stop mediaserver; stop drmserver; "
     fi
-    _sa_cmd="${_sa_cmd}if pidof $SINGLE_APP >/dev/null 2>&1; then echo __SA_ALREADY__; else monkey -p $SINGLE_APP -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; pidof $SINGLE_APP >/dev/null 2>&1 && echo __SA_UP__; fi"
+    _sa_cmd="${_sa_cmd}if pidof $SINGLE_APP >/dev/null 2>&1; then echo __SA_ALREADY__; else monkey -p $SINGLE_APP -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; for _u in 0 50000 100000 200000 500000; do [ \$_u = 0 ] || usleep \$_u 2>/dev/null || sleep 1; if pidof $SINGLE_APP >/dev/null 2>&1; then echo __SA_UP__; break; fi; done; fi"
     _sa_out=$(adb_sh "$_sa_cmd" 2>/dev/null || true)
     [ -z "${P0:-}" ] || ab_live || return 1
     _sa_up=0

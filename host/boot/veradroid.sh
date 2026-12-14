@@ -13,7 +13,8 @@
 # 描述符，shell 原地空转、容器永远起不来（PW6 真机实测约三次里一次）。容器进程由 container_start
 # 以 </dev/null >>$LOG 2>&1 启动，本来就只有 0 1 2。
 case "${1:-}" in --in-ns) ;; *)
-for n in $(ls /proc/$$/fd 2>/dev/null); do
+for _fd in /proc/$$/fd/*; do
+    n=${_fd##*/}
     # eval 后面不能再跟 2>/dev/null：ash 会把原来的 stderr 存到 11 号，如果要关的正好是 11 号
     # （启动器漏进来的），busybox ash 1.34 就地死循环（PW6 实测可稳定复现）。
     case "$n" in 0|1|2|*[!0-9]*) ;; *) eval "exec $n>&-" ;; esac
@@ -362,13 +363,18 @@ if [ "${SINGLE_APP:-}" = "com.tencent.weread.eink" ] && [ -d "$SYS/data/data/com
     # Each target occurs once. Scan the mount table once for the whole batch.
     _wx_existing=$(awk '$3 == "tmpfs" {printf " %s ", $2}' /proc/mounts 2>/dev/null) || { _wx_existing=unknown; _wx_ready=0; }
     [ -d "$_wx_root/files/xlog" ] && [ ! -L "$_wx_root/files/xlog" ] || _wx_ready=0
+    _wx_files_ug=$(weread_owner "$_wx_root/files" 2>/dev/null)
+    _wx_root_ug=$(weread_owner "$_wx_root" 2>/dev/null)
     for _wx_spec in files/xlog:8m files/tlog:2m files/bugly:2m app_bugly:2m files/beacon:2m files/mars:2m code_cache:2m; do
         _wx_rel=${_wx_spec%%:*}; _wx_sz=${_wx_spec#*:}
         _wx_d="$_wx_root/$_wx_rel"
-        case "$_wx_rel" in files/*) [ ! -L "$_wx_root/files" ] || { _wx_ready=0; continue; } ;; esac
+        case "$_wx_rel" in
+            files/*) [ ! -L "$_wx_root/files" ] || { _wx_ready=0; continue; }; _wx_ug=$_wx_files_ug ;;
+            *) _wx_ug=$_wx_root_ug ;;
+        esac
         [ -d "$_wx_d" ] && [ ! -L "$_wx_d" ] || continue
         case "$_wx_existing" in unknown) break ;; *" $_wx_d "*) continue ;; esac
-        _wx_ug=$(weread_owner "$_wx_d")
+        [ -n "$_wx_ug" ] || _wx_ug=$(weread_owner "$_wx_d")
         _wx_u=${_wx_ug%%:*}; _wx_g=${_wx_ug#*:}
         case "$_wx_u:$_wx_g" in
             [0-9]*:[0-9]*)
@@ -430,19 +436,26 @@ slim_apply
 su_hide
 props_apply
 reading_hwui_apply
-readahead_on
-loopdio_on
+readahead_on &
+_vd_ra_pid=$!
+loopdio_on &
+_vd_loop_pid=$!
 net_setup
 netd_hostnet_fix   # chroot（老机型全是）：换上不会在 wlan0 断开时卡死的 netd（network.sh）
 type boot_heal_pre >/dev/null 2>&1 && boot_heal_pre   # 上一轮开机卡住：只清包管理缓存（bootwatch.sh）
-type media_prepare >/dev/null 2>&1 && media_prepare   # 用户在存储页点过“书和媒体放在 Kindle 空间”的开关：容器起来之前（Android 没在运行）搬文件，先拷贝核对、再删原件（media.sh）
-type ensure_installd_dirs >/dev/null 2>&1 && ensure_installd_dirs   # Pre-create /data/misc/profiles/{cur/0,ref} before PackageManagerService reconcileAppsData
+_vd_media_pid=
+if type media_prepare >/dev/null 2>&1; then media_prepare & _vd_media_pid=$!; fi   # 用户在存储页点过“书和媒体放在 Kindle 空间”的开关：容器起来之前（Android 没在运行）搬文件，先拷贝核对、再删原件（media.sh）
+_vd_dirs_pid=
+if type ensure_installd_dirs >/dev/null 2>&1; then ensure_installd_dirs & _vd_dirs_pid=$!; fi   # Pre-create /data/misc/profiles/{cur/0,ref} before PackageManagerService reconcileAppsData
+wait "$_vd_ra_pid" "$_vd_loop_pid" 2>/dev/null || true
+[ -z "$_vd_media_pid" ] || wait "$_vd_media_pid" 2>/dev/null || true
+[ -z "$_vd_dirs_pid" ] || wait "$_vd_dirs_pid" 2>/dev/null || true
 container_start || { type safety_fail >/dev/null 2>&1 && safety_fail "container_start failed"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：系统没能启动（容器起不来），已回到 Kindle" "VeraDroid: Android could not be started, back to Kindle"; exit 1; }
 bat_baseline       # 电量统计起点（energy.sh）
 net_start
 # ctl/sleep currently hides the boot splash, before the first app frame.
-if [ "$APP" = com.tencent.weread.eink ]; then reading_wifi_tick boot || true; fi
 echo "$APP" > $X/ctl/app
+if [ "$APP" = com.tencent.weread.eink ]; then reading_wifi_tick boot >/dev/null 2>&1 || true; fi
 splash_update 20
 dedup_start
 boot_watch &

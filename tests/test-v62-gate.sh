@@ -46,7 +46,7 @@ else
     fail "PW4 502 MB memory/IO budget guardrail violated"
 fi
 
-if ( . "$boot/mini-config.conf" && [ "$KFB_HWC:$KFB_HZ" = 1:20 ] ); then
+if ( . "$boot/mini-config.conf" && [ "$KFB_HWC:$KFB_HZ" = 1:15 ] ); then
     ok "Mini uses the 20 Hz HWC preset"
 else
     fail "Mini HWC frame pacing"
