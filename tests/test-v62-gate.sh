@@ -73,8 +73,9 @@ if awk '/^net_start$/ {net=NR} /reading_wifi_tick boot/ {wifi=NR}
     ok "Wi-Fi policy runs immediately after network setup"
 else fail "early Wi-Fi"; fi
 
-if ( MODEL_SUB=pw4; . "$boot/lib/settings.sh"; . "$boot/mini-config.conf"
-     [ "$(kindle_ui_mode)" = keep ] && [ "$(KINDLE_UI=stop kindle_ui_mode)" = stop ] ) &&
+if ( MODEL_SUB=pw4; . "$boot/lib/settings.sh"; . "$boot/mini-config.conf"; lowmem() { return 0; }
+     [ "$(kindle_ui_mode)" = stop ] && [ "$(PW4_KEEP_FRAMEWORK=1 kindle_ui_mode)" = keep ] &&
+     [ "$(PW4_KEEP_FRAMEWORK=1 KINDLE_UI=stop kindle_ui_mode)" = stop ] ) &&
     awk '/^input_stop$/ {input=NR} /^display_stop$/ {display=NR}
          /^freezer_cleanup$/ {freezer=NR} /^zram_restore$/ {mem=NR}
          /^    framework_start$/ {ui=NR} /^sys_holders_kill$/ {holders=NR}
@@ -83,7 +84,7 @@ if ( MODEL_SUB=pw4; . "$boot/lib/settings.sh"; . "$boot/mini-config.conf"
          /^[[:space:]]*sync([[:space:]]|$)/ {dup=1}
          END {exit !(!dup && input && input<display && display<freezer && freezer<mem &&
              mem<ui && ui<holders && holders<storage && storage<check && check<usb)}' "$boot/stop.sh"; then
-    ok "warm PW4 framework, full Android teardown, storage and USB checks"
+    ok "PW4 stops framework by default (opt-in warm), full Android teardown, storage and USB checks"
 else fail "stop order or duplicate sync"; fi
 
 # 2. usbrelease_is_vd_cmd classifier includes v6.2 binaries and protects Kindle daemons

@@ -587,7 +587,8 @@ if (
         settings_load
         [ "$(epd_profile_lines)" = "SET 1.35 3 6 0 4 14 0 0
 NEWWIN 1" ] || exit 1
-        [ "$(kindle_ui_mode):$RETURN_MODE" = keep:off ] || exit 1
+        [ "$(kindle_ui_mode):$RETURN_MODE" = stop:off ] || exit 1
+        [ "$(PW4_KEEP_FRAMEWORK=1 kindle_ui_mode)" = keep ] || exit 1
         [ "$KFB_SMOOTH:$KFB_MODE:$KFB_FLASH:$KFB_NEWWIN:$KFB_HOLD:$KFB_SETTLE" = 5:4:6:1:16:14 ] || exit 1
         [ "$KFB_LIGHTF:$KFB_DARKEN:$KFB_CONTRAST:$KFB_DITHER:$KFB_ADAPTIVE" = 0:0:1.35:3:1 ] || exit 1
         [ "$KFB_DIM:$KFB_ANIM_MODE:$KFB_EDGE_BACK:$G_EDGE_BACK" = 0:0:0:0 ] || exit 1
