@@ -27,10 +27,11 @@ cp "$OV/bin/vdsqueeze"        "$T/pack/v4-stage/"
 cp "$OV/bin/veradroid-epd"    "$T/pack/v4-stage/"
 cp "$OV/bin/veradroid-input"  "$T/pack/v4-stage/"
 cp "$OV/bin/libvdshim.so"     "$T/pack/v4-stage/"
+[ -s "$V62_ARM/libvdshim.so" ] && cp "$V62_ARM/libvdshim.so" "$T/pack/v4-stage/libvdshim.so"
 cp "$V62_ARM/veradroidd"      "$T/pack/v4-stage/veradroidd"
 
-# Check the actual adaptive input and daemon copied into the overlay.
-for b in "$T/pack/v4-stage/veradroidd" "$T/pack/v4-stage/veradroid-input"; do
+# Check the actual adaptive input, shim, and daemon copied into the overlay.
+for b in "$T/pack/v4-stage/veradroidd" "$T/pack/v4-stage/veradroid-input" "$T/pack/v4-stage/libvdshim.so"; do
     arm-linux-gnueabihf-objdump -d "$b" > "$T/disasm" || exit $?
     idiv=$(grep -cE '[[:space:]][su]div[[:space:]]' "$T/disasm") || [ "$?" -eq 1 ]
     echo "PREPACK_IDIV $(basename "$b")=$idiv"
@@ -85,6 +86,7 @@ sh "$MINI/tests/test-mini-antibrick.sh" > "$T/antibrick.log" || {
 tail -n 5 "$T/antibrick.log"
 cmp "$T/pack/v4-stage/veradroid-input" "$MOCK_TGT/bin/veradroid-input"
 cmp "$T/pack/v4-stage/veradroidd" "$MOCK_TGT/bin/veradroidd"
+cmp "$T/pack/v4-stage/libvdshim.so" "$MOCK_TGT/bin/libvdshim.so"
 cp "$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz" "$OUT_V62"
 cp "$T/pack/veradroid-mini-v4-kpw4-overlay.tar.gz" "$BASE_TAR"
 (cd "$DIST" && sha256sum veradroid-mini-v6.2-kpw4-overlay.tar.gz > SHA256SUMS.v6.2 && sha256sum -c SHA256SUMS.v6.2)

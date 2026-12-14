@@ -4,6 +4,14 @@ All notable changes to the VeraDroid Mini KPW4 optimization & anti-brick overlay
 
 ## [v6.2-hardened] - 2026-12-11 → 2026-12-14
 
+### 第 6 阶段：开书链路专项 6 项深度优化（2026-12-14）
+- **300 PPI 中文 CJK 字形图集防溢出（`host/boot/lib/memory.sh`）**：`ro.hwui.text_small_cache_height` 从 `512` 扩至 `1024`（`1024×1024` 仅多占 +512 KB 内存，300 PPI 下可容纳约 600 个不同汉字，避免开书单页中途溢出触发 FreeType 重复软渲染），同时保持 `texture_cache_size=16`、`layer_cache_size=10` 不变。
+- **全开书窗口 996 MHz 稳频（`host/boot/mini-config.conf` + `host/boot/lib/memory.sh`）**：`BOOST_MS` 从 `1000` 提升至 `veradroid-input` 支持上限 `2000`（覆盖整段 1.5–2 s 开书与 `:seg` 拉取）；补齐 `interactive` 调速器的 `hispeed_freq=<max>`、`above_hispeed_delay=0`、`go_hispeed_load=50`、`min_sample_time=120000`、`io_is_busy=1`，以及 `ondemand` 的 `up_threshold=25` / `sampling_down_factor=10`，杜绝读盘期间 CPU 掉回 396 MHz。
+- **修复 `vdmemd` `touch_ts` 路径错配并降低 4× 轮询开销（`host/boot/veradroid.sh` + `watchdog.sh` + `stop.sh`）**：在 `veradroid.sh` 桥接 `/dev/shm/veradroid/kfb -> $X`（`stop.sh` 仅清理自有软链），并为 `vdmemd` 传入 `-i 1000 --touch-ts "$X/touch_ts"`，使 600 ms 触控免干扰冲刺与 5 s 阅读空闲内存整理真正生效，同时把 `/proc` 全量扫描频次降为 1/4。
+- **缓解单核 CFS 开书线程优先级倒挂（`host/boot/lib/memory.sh`）**：将微信读书主线程从 `nice -8` 调整为 `-5`（`surfaceflinger` `-5`、`veradroid-epd` `-3`），使负责章节读取/SQLite/解压/网络的 `nice 0` 工作线程在竞争期 CPU 份额提升近 2 倍。
+- **消除双层 loop eMMC 遥测/缓存 `fsync` 阻塞与每 5 秒线程扫表（`src/vdshim/vdshim_v4.c` + `src/v62/pack-v62-overlay.sh`）**：重编 32-bit Bionic `libvdshim.so`（纯 `@LIBC`、`IDIV=0`），`KFB_FASTIO=1` 新增跳过 `bugly_db_`、`xlog`/`tlog`/`bugly`/`beacon`/`mars`/`app_webview`/`app_textures`/`image`/`cover`/`glide`/`fresco`/`temp`/`tmp` 的同步刷盘（用户阅读进度与书库数据库继续完整 `fsync`），并将 `weread_tune_threads()` 启动后扫描周期从 5 s 降频至 30 s。
+- **开书瞬间 ART 堆 GC 缓冲（`host/boot/lib/memory.sh`）**：在 `PW4_KEEP_FRAMEWORK=0` 已回收 80–110 MB RAM 的基础上，将 `heapminfree/heapmaxfree` 微调为 `3m/10m`，减少开书对象突增时的额外 GC 停顿。
+
 ### 第 5 阶段：Codex 3 批全仓库性能优化（`051ae20`, 2026-12-14）
 - **Rust 守护进程热循环（`src/v62/rust-daemon/src/main.rs`）**：`check_net_inproc` 降至 30 s 采样，`/proc/meminfo` 改为有界读取（8192 B）并限频 1 s；`cmd_daemon` 改为无漂移绝对 deadline 调度（长驻模式强制 50 ms 下限防单核 100% 忙等）；子进程连续健康运行 120 s 自动清零 `SupBudget.crashes`。
 - **冷启动主链路提速（`host/boot/veradroid.sh`）**：入口 FD 清理改用纯 POSIX glob `/proc/$$/fd/*`（省去 `/bin/ls` fork）；`weread_owner` 按目录缓存复用（每次冷启动少 5 次 fork 与 eMMC `stat`）；`readahead_on`、`loopdio_on`、`media_prepare`、`ensure_installd_dirs` 在 `container_start` 前并发执行并统一 `wait`；提前发布 `$X/ctl/app` 不被 `reading_wifi_tick boot` 阻塞。
@@ -32,10 +40,10 @@ All notable changes to the VeraDroid Mini KPW4 optimization & anti-brick overlay
 - **核心引擎（Phase 1–4）**：4 KB 零拷贝 `epdc_ring`、ARMv7 NEON 4× 展开蓝噪声抖动（循环耗时 -71.6%）与局部 WC 列写入（-94%）、`epdc_bridge` EMA 校准与 `MXCFB` 异步 ioctl、`VdaEinkOpt` JNI 桥接与 50 页插值 GC 压测（0 STW 雪崩）、490 MB 5 轮内存悬崖压测（QEMU `pw4-w1` A/B 提速 `7×–64.5×`）。
 - **零 fork Rust 守护进程 `veradroidd v0.4.0`**：替代看门狗与 USB 释放中的高频 shell fork，内置真实进程终止、滑动窗口崩溃预算与 `IDIV=0` 静态编译；`watchdog.sh` 改用 shell 内建读取减少 24 次 `cat` fork；单核 CFS 优先级梯度（`-10/-8/-6/-4/0`）与 `VeraIME` `-300` OOM 保护。
 
-### Verified（最新 `051ae20`）
-- `cargo test`：**6/6 PASS**；ARMv7 静态 `veradroidd`（`387 KB`），`PREPACK_IDIV veradroidd=0`、`veradroid-input=0`。
-- 离线门禁：`tests/test-v62-gate.sh` **38/38 PASS** + `tests/test-mini-antibrick.sh` **88/88 PASS**（总计 **126/126 PASS**），`install-overlay.sh` dry-run **23/23 OK**。
-- 真机 KPW4 实测基线（`a0a6086`）：冷启动 **52.9 s**（较 `107.8 s` 提速 >2×），`c0cd6b3` 已刷入真机，`051ae20` 待真机复测。
+### Verified（最新）
+- `libvdshim.so`：Bionic 32-bit softfp 重编（`13,368` B，16/16 纯 `@LIBC`，`IDIV=0`）；`veradroidd`（`387 KB`，`cargo test` **6/6 PASS**）；`PREPACK_IDIV veradroidd=0 / veradroid-input=0 / libvdshim.so=0`。
+- 离线门禁：`tests/test-v62-gate.sh` **39/39 PASS** + `tests/test-mini-antibrick.sh` **88/88 PASS**（总计 **127/127 PASS**），`tests/test-properties.py` **P1–P22 PASS**，`install-overlay.sh` dry-run **23/23 OK**。
+- 真机 KPW4 实测基线（`a0a6086`）：冷启动 **52.9 s**（较 `107.8 s` 提速 >2×），本次开书专项优化待刷入真机复测。
 
 ## [v5.7] - 2026-12-08
 - **真机实测 Turbo 修复（`e25398b`）**：修复 `net_guard_tick` 不匹配 `addr=`/`ip=` 引发的 21 s DNS 风暴；开机自动推送 `ADAPTIVE`；缓存 `bootblock` 避免 56 s 启动期 `app_process` CPU 风暴；补齐充电 AOT 屏幕提示。

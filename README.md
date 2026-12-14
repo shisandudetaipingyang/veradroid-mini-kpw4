@@ -1,7 +1,7 @@
 # VeraDroid Mini — KPW4 Optimization & Anti-Brick Overlay (v6.2-hardened)
 
 [![Release](https://img.shields.io/github/v/release/shisandudetaipingyang/veradroid-mini-kpw4)](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases)
-[![Tests](https://img.shields.io/badge/tests-126%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
+[![Tests](https://img.shields.io/badge/tests-127%20passed-brightgreen.svg)](tests/test-mini-antibrick.sh)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-blue.svg)](LICENSE)
 
 本仓库是配合上游 [VeraDroid](https://veradroid.wenjin.jp/mini) 维护的 **Kindle PaperWhite 4（KPW4 / `imx41` / 单核 ARMv7 996 MHz / 490 MB RAM / Linux 4.1.15-lab126）** 专项性能优化与防变砖覆盖层，聚焦单应用微信读书（`com.tencent.weread.eink`）在单核低内存 + 慢 eMMC 设备上的流畅度、清晰度、稳定性与安全回滚。
@@ -26,11 +26,12 @@
 | **v5.6 – v5.7** | 真机日志首轮纠偏：修复 `hostnet` `addr=`/`ip=` 21 s DNS 风暴、开机自动推送 `ADAPTIVE`、缓存 `bootblock` 消除 56 s `app_process` CPU 风暴、充电 AOT 提示 | 消除真机启动后持续 DNS/CPU 风暴，奠定 v6.2 真机调优基线 |
 | **v6.2-hardened（Phase 1–4）** | Rust 零 fork 守护进程 `veradroidd v0.4.0` + NEON 4× 蓝噪声（-71.6%）与局部 WC 列写入（-94%）+ `epdc_ring` + `VdaEinkOpt` JNI + 490 MB 内存悬崖压测 | QEMU `pw4-w1` A/B 提速 **7×–64.5×**，ARMv7 全产物 `IDIV=0` |
 | **v6.2-hardened（真机深优 & 防颠簸）** | PC 端全量 `speed` AOT（70.6 MB `base.odex`）+ 6 阶段启动重构 + Kindle 原生阅读观感（`KFB_LIGHTF=0` 保「想法」下划线）+ 502 MB 反缺页颠簸（`PW4_KEEP_FRAMEWORK=0`、64/32 KB 预读、16/10 MB HWUI、`vdkeep swappiness=20`、`:seg=-100`） | **真机 KPW4 冷启动 `107.8 s → 58.1 s → 52.9 s`（>2×）**，根治 2,110 次/18s 缺页 ANR 风暴 |
-| **v6.2-hardened（审查加固 & Codex 3 批深优 `051ae20`）** | 16 文件全库审计 + 6 批 Codex 审查 P1/防御性加固（`lz4` zram、BusyBox glob、防 tar 穿越、`stop.lock`/`diag.lock`/安装锁、原子 EMA、有界读取）+ 3 批 Codex 性能优化（`veradroidd` 30s/1s 降频与无漂移调度、`KFB_HZ=15`、冷启动并发/去 fork、宿主侧 XML 免 `dumpsys`） | **126/126** 离线门禁（38 v6.2 + 88 防变砖）+ **6/6** Rust 单测全过，`IDIV=0` |
+| **v6.2-hardened（审查加固 & Codex 3 批深优 `051ae20`）** | 16 文件全库审计 + 6 批 Codex 审查 P1/防御性加固（`lz4` zram、BusyBox glob、防 tar 穿越、`stop.lock`/`diag.lock`/安装锁、原子 EMA、有界读取）+ 3 批 Codex 性能优化（`veradroidd` 30s/1s 降频与无漂移调度、`KFB_HZ=15`、冷启动并发/去 fork、宿主侧 XML 免 `dumpsys`） | **126/126** 离线门禁 + **6/6** Rust 单测全过，`IDIV=0` |
+| **v6.2-hardened（开书专项 6 项深度优化）** | 300 PPI CJK 字形图集扩回 `1024×1024`（仅 +512 KB）；`BOOST_MS=2000` + `interactive`/`ondemand` `io_is_busy=1` 稳频；修复 `vdmemd` `touch_ts` 错配并降至 `-i 1000`；WeRead 主线程 `-5` 缓解开书工作线程饥饿；重编 `libvdshim.so` 扩充 `KFB_FASTIO=1` 遥测/缓存免刷盘并降频线程扫描至 30 s；ART 堆 `3m/10m` | **127/127** 离线门禁（39 v6.2 + 88 防变砖）+ **P1–P22** 全过，`libvdshim.so` 纯 `@LIBC` / `IDIV=0` |
 
 ---
 
-## v6.2-hardened（最新 `051ae20`）：PW4 阅读体验、502 MB 反颠簸与全链路加固
+## v6.2-hardened（最新：含开书专项 6 项深优）：PW4 阅读体验、502 MB 反颠簸与全链路加固
 
 适用机型：Kindle Paperwhite 4（KPW4，502 MB RAM / 单核 Cortex-A9 / `IDIV=0`）。
 
@@ -39,7 +40,9 @@
 - **Kindle 原生阅读观感与「想法」显示**：`KFB_SMOOTH=5`（DU4）、`KFB_FLASH=6`、`KFB_NEWWIN=1`、`KFB_HOLD=16`、`KFB_SETTLE=14`、`KFB_CONTRAST=1.35`、`KFB_HZ=15`（降低 25% 单核空闲合成器唤醒）、沉浸式全屏、`BOOST_MS=1000`；设置 `KFB_LIGHTF=0` 确保黑白 KPW4 上不会抹掉淡灰色「想法」下划线。
 - **Rust 守护进程与防变砖加固**：`veradroidd v0.4.0`（`387 KB`，`IDIV=0`）引入 30 s/1 s 降频有界采样、无漂移 deadline 调度与 120 s 健康态崩溃计数清零；补齐 `stop.lock`、`diag.lock`、安装锁存活校验、tmpfs 挂载失败回滚、`safety.sh` 路径穿越校验、BusyBox glob 修复及 `epdc_bridge.c` 原子 EMA。
 
-**验证范围（`051ae20`）**：离线门禁 `tests/test-v62-gate.sh` **38/38 PASS** + `tests/test-mini-antibrick.sh` **88/88 PASS**（合计 **126/126 PASS**）、Rust 单测 **6/6 PASS**、dry-run 安装 **23/23 OK**、`PREPACK_IDIV=0`。v5.0 原生页缓存与 v5.1 首屏快照仍为参考实现，不计入本版实装功能。
+- **开书链路提速**：300 PPI CJK 小字形图集扩至 `1024×1024`（+512 KB，避免开书单页中途溢出 FreeType）；`BOOST_MS=2000` 配合 `interactive`（`hispeed_freq=max` / `above_hispeed_delay=0` / `io_is_busy=1`）全开书窗口稳住 996 MHz；桥接 `/dev/shm/veradroid/kfb` 激活 `vdmemd` 600 ms 触控冲刺并将扫描周期降至 `1000 ms`（省 4× CPU）；主线程 `nice -5` 缓解章节/SQLite/网络工作线程饥饿；重编 `libvdshim.so` 跳过双层 loop 上遥测/webview/封面/bugly 的无谓 `fsync` 并将线程扫表降至 30 s；ART 堆 `3m/10m`。
+
+**验证范围**：离线门禁 `tests/test-v62-gate.sh` **39/39 PASS** + `tests/test-mini-antibrick.sh` **88/88 PASS**（合计 **127/127 PASS**）、Rust 单测 **6/6 PASS**、属性测试 **P1–P22 PASS**、dry-run 安装 **23/23 OK**、`PREPACK_IDIV=0`（`veradroidd` / `veradroid-input` / `libvdshim.so`）。v5.0 原生页缓存与 v5.1 首屏快照仍为参考实现，不计入本版实装功能。
 
 ---
 
@@ -131,7 +134,7 @@
 3. 安全弹出 Kindle，点击书库里的 **「VeraDroid Mini」**；如需回退，可运行 `vdctl rollback`。
 4. 若使用旧版，请从对应的 [Release](https://github.com/shisandudetaipingyang/veradroid-mini-kpw4/releases) 下载该版本的安装包和校验文件，不要混用 v6.2 的校验文件。
 
-离线全量门禁回归入口（38 项 v6.2 门禁 + 88 项防变砖单测 = 126/126 PASS）：
+离线全量门禁回归入口（39 项 v6.2 门禁 + 88 项防变砖单测 = 127/127 PASS）：
 
 ```sh
 sh tests/test-v62-gate.sh && sh tests/test-mini-antibrick.sh

@@ -67,8 +67,8 @@ heap_fix() {
         _heap_prop dalvik.vm.heapstartsize "$_hs_start"
         _heap_prop dalvik.vm.heapgrowthlimit $hg
         _heap_prop dalvik.vm.heapsize $hs
-        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-2m}
-        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-8m}
+        _heap_prop dalvik.vm.heapminfree ${HEAP_MINFREE:-3m}
+        _heap_prop dalvik.vm.heapmaxfree ${HEAP_MAXFREE:-10m}
         _heap_prop dalvik.vm.dex2oat-Xmx ${DEX2OAT_XMX:-128m}
         _heap_prop dalvik.vm.dex2oat-threads 1
         _heap_prop dalvik.vm.image-dex2oat-threads 1
@@ -126,7 +126,8 @@ reading_hwui_apply() {
         fi
         _heap_prop ro.hwui.shape_cache_size 2
         _heap_prop ro.hwui.text_small_cache_width 1024
-        _heap_prop ro.hwui.text_small_cache_height 512
+        # 1024x1024 (+512 KB) holds ~600 300-PPI CJK glyphs so book open does not overflow FreeType mid-page.
+        _heap_prop ro.hwui.text_small_cache_height 1024
         _heap_prop ro.hwui.text_large_cache_width 2048
         _heap_prop ro.hwui.text_large_cache_height 1024
     else
@@ -222,8 +223,8 @@ single_app_protect() {
             IFS= read -r _sap_comm 2>/dev/null < "/proc/$_sap_id/comm" || continue
             case "$_sap_comm" in
                 veradroid-input) mini_renice "$_sap_id" -10; continue ;;
-                veradroid-epd) mini_renice "$_sap_id" -4; continue ;;
-                surfaceflinger) mini_renice "$_sap_id" -6; continue ;;
+                veradroid-epd) mini_renice "$_sap_id" -3; continue ;;
+                surfaceflinger) mini_renice "$_sap_id" -5; continue ;;
             esac
             # Android process names exceed TASK_COMM_LEN. argv[0] is the full package.
             _sap_cmd=
@@ -235,7 +236,8 @@ single_app_protect() {
                 *) _sap_cmd=$(tr '\000' '\n' 2>/dev/null < "/proc/$_sap_id/cmdline" | sed -n '1p') ;;
             esac
             case "$_sap_cmd" in
-                "$SINGLE_APP") mini_renice "$_sap_id" -8 ;;
+                # Keep main at -5 (not -8) so WeRead's nice-0 chapter/SQLite/network workers get ~2x CPU share during book open.
+                "$SINGLE_APP") mini_renice "$_sap_id" -5 ;;
                 # Keep SegmentService protected above background apps (-100) without pinning its cold heap in vdkeep.
                 "${SINGLE_APP}:seg") _sap_adj=-100; mini_renice "$_sap_id" -2 ;;
                 com.veradroid.ime) _sap_adj=-300 ;;
@@ -574,9 +576,18 @@ cpu_gov_tune_on() {
     [ -n "$_cgt_gov" ] || return 0
     case "$_cgt_gov" in
         ondemand)
-            _cgt_kvs="up_threshold:35 sampling_down_factor:8 sampling_rate:20000 io_is_busy:1" ;;
+            _cgt_kvs="up_threshold:25 sampling_down_factor:10 sampling_rate:20000 io_is_busy:1" ;;
         interactive)
-            _cgt_kvs="go_hispeed_load:60 min_sample_time:80000 timer_rate:20000" ;;
+            _cgt_maxf=""
+            for _cgt_mf in /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq \
+                           /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq; do
+                if [ -r "$_cgt_mf" ]; then
+                    read -r _cgt_maxf < "$_cgt_mf" 2>/dev/null || _cgt_maxf=""
+                    case "$_cgt_maxf" in ''|*[!0-9]*) _cgt_maxf="" ;; *) break ;; esac
+                fi
+            done
+            _cgt_kvs="go_hispeed_load:50 above_hispeed_delay:0 min_sample_time:120000 timer_rate:20000 io_is_busy:1"
+            [ -n "$_cgt_maxf" ] && _cgt_kvs="hispeed_freq:$_cgt_maxf $_cgt_kvs" ;;
         *)
             return 0 ;;
     esac

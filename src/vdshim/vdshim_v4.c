@@ -477,6 +477,7 @@ static volatile int g_wr_proc = 0;
 static volatile int g_wr_main = 0;
 static volatile int g_skia_tuned = 0;
 static volatile long g_thr_last_sec = -100;
+static volatile int g_thr_scans = 0;
 
 static int is_weread_proc(void)
 {
@@ -622,10 +623,13 @@ int setpriority(int which, int who, int prio)
 static void weread_tune_threads(long now_sec)
 {
     long prev = __atomic_load_n(&g_thr_last_sec, __ATOMIC_RELAXED);
-    if (prev != -100 && now_sec - prev < 5 && now_sec >= prev)
+    int scans = __atomic_load_n(&g_thr_scans, __ATOMIC_RELAXED);
+    long period = (scans < 2) ? 10 : 30;
+    if (prev != -100 && now_sec - prev < period && now_sec >= prev)
         return;
     if (!__sync_bool_compare_and_swap(&g_thr_last_sec, prev, now_sec))
         return;
+    __atomic_store_n(&g_thr_scans, scans < 2 ? scans + 1 : 2, __ATOMIC_RELAXED);
     int dfd = (int)syscall(__NR_openat, AT_FDCWD, "/proc/self/task", O_RDONLY | VD_O_DIRECTORY | O_CLOEXEC, 0);
     if (dfd < 0) return;
     char dbuf[1024] __attribute__((aligned(8)));
@@ -836,13 +840,23 @@ static int disposable_fd(int fd)
     char l[300];
     fd_link(fd, l, sizeof(l));
     size_t n = strlen(l);
-    if (!n || n == sizeof(l) - 1 || strstr(l, "/databases/") ||
-        strstr(l, ".db") || strstr(l, ".sqlite") || strstr(l, "leveldb") ||
-        strstr(l, "-wal") || strstr(l, "-journal") || strstr(l, "-shm")) return 0;
+    if (!n || n == sizeof(l) - 1) return 0;
     if (strncmp(l, "/data/user/", 11) && strncmp(l, "/data/data/", 11) &&
         strncmp(l, "/storage/emulated/", 18) && strncmp(l, "/data/media/", 12)) return 0;
+    /* Bugly crash telemetry DB is pruned at boot; never stall book-open on double-loop eMMC fsync. */
+    if (strstr(l, "/bugly_db_")) return 1;
+    if (strstr(l, "/databases/") ||
+        strstr(l, ".db") || strstr(l, ".sqlite") || strstr(l, "leveldb") ||
+        strstr(l, "-wal") || strstr(l, "-journal") || strstr(l, "-shm")) return 0;
     return strstr(l, "/cache/") || strstr(l, "/code_cache/") ||
            strstr(l, "/log/") || strstr(l, "/logs/") || strstr(l, "/BusReport/") ||
+           strstr(l, "/files/xlog/") || strstr(l, "/files/tlog/") ||
+           strstr(l, "/files/bugly/") || strstr(l, "/app_bugly/") ||
+           strstr(l, "/files/beacon/") || strstr(l, "/files/mars/") ||
+           strstr(l, "/app_webview/") || strstr(l, "/app_textures/") ||
+           strstr(l, "/files/image") || strstr(l, "/files/cover") ||
+           strstr(l, "/files/glide") || strstr(l, "/files/fresco") ||
+           strstr(l, "/files/temp/") || strstr(l, "/files/tmp/") ||
            (n >= 7 && !strcmp(l + n - 7, "/wr.log"));
 }
 

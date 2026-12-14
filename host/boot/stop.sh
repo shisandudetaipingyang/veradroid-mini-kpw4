@@ -288,6 +288,7 @@ if [ -z "$RS" ] && [ -r "$W/fb0.rotate.orig" ]; then
     fi
     rm -f "$W/fb0.rotate.orig"
 fi
+[ -L /dev/shm/veradroid/kfb ] && [ "$(readlink /dev/shm/veradroid/kfb 2>/dev/null)" = "$X" ] && rm -f /dev/shm/veradroid/kfb 2>/dev/null || true
 rm -f $W/cmdline $W/power.fifo
 if [ -n "$RS" ]; then rm -f $W/restarting; elif [ -z "$SHUT" ]; then
     # Keep the upstream MTP-before-volumd and framework readiness checks.

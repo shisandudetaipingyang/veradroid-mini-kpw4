@@ -498,12 +498,12 @@ if (
     unset HEAP_MINFREE HEAP_MAXFREE HEAP_GROWTH HEAP_SIZE HEAP_START
     model_prop_fix() { :; }
     heap_fix
-    for kv in heapstartsize=24m heapgrowthlimit=128m heapsize=192m heapminfree=2m heapmaxfree=8m; do
+    for kv in heapstartsize=24m heapgrowthlimit=128m heapsize=192m heapminfree=3m heapmaxfree=10m; do
         grep -Fxq "dalvik.vm.$kv" "$prop" || exit 1
     done
     reading_hwui_apply
     grep -Fxq 'ro.hwui.text_small_cache_width=1024' "$prop" &&
-        grep -Fxq 'ro.hwui.text_small_cache_height=512' "$prop" || exit 1
+        grep -Fxq 'ro.hwui.text_small_cache_height=1024' "$prop" || exit 1
     grep -qx 'debug.hwui.render_dirty_regions=true' "$prop" &&
         grep -Fxq 'ro.hwui.texture_cache_size=16' "$prop" &&
         grep -Fxq 'ro.hwui.texture_cache_flushrate=0.6' "$prop" &&
@@ -533,7 +533,7 @@ if (
     echo ondemand > "$cpu/cpu0/cpufreq/scaling_governor"
     for knob in up_threshold sampling_down_factor sampling_rate io_is_busy; do echo 9 > "$gov/$knob"; done
     cpu_gov_tune_on
-    [ "$(cat "$gov/up_threshold")/$(cat "$gov/sampling_down_factor")/$(cat "$gov/sampling_rate")/$(cat "$gov/io_is_busy")" = 35/8/20000/1 ] || exit 1
+    [ "$(cat "$gov/up_threshold")/$(cat "$gov/sampling_down_factor")/$(cat "$gov/sampling_rate")/$(cat "$gov/io_is_busy")" = 25/10/20000/1 ] || exit 1
     cpu_gov_tune_restore
     [ "$(cat "$gov/up_threshold")" = 9 ] || exit 1
     MODEL_SUB=pw4 SINGLE_APP=com.tencent.weread.eink
@@ -574,7 +574,7 @@ if (
     mkdir -p "$VD/boot"
     cp "$_V44_HS/mini-config.conf" "$VD/boot/" || exit 1
     . "$VD/boot/mini-config.conf"
-    [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 1000:24:18:180 ] || exit 1
+    [ "$BOOST_MS:$KFB_HOLD:$KFB_SETTLE:$KFB_SCROLLDELAY" = 2000:24:18:180 ] || exit 1
     W=$SYS
     APPPROF_RE='^KFB_HOLD=[0-9]+$'
     epd_profile_allow
@@ -653,7 +653,7 @@ if (
     printf '%s\0' "$SINGLE_APP" > "$W/11/cmdline"
     printf '%s\0' "$SINGLE_APP:seg" > "$W/12/cmdline"
     single_app_guard
-    [ "$(cat "$W/11/nice")" = -8 ] && [ "$(cat "$W/12/nice")" = -2 ] &&
+    [ "$(cat "$W/11/nice")" = -5 ] && [ "$(cat "$W/12/nice")" = -2 ] &&
         [ "$(cat "$W/11/oom_score_adj")" = -500 ] &&
         [ "$(cat "$W/12/oom_score_adj")" = -100 ] &&
         ! grep -qx 12 "$MEMKEEP_CG/cgroup.procs"
@@ -767,7 +767,7 @@ if (
     printf '%s\000%s\000' "$SINGLE_APP:seg" extra > "$fake/43/cmdline"
     printf '%s\000' "$SINGLE_APP:other" > "$fake/44/cmdline"
     single_app_protect
-    [ "$(xargs < "$fake/nice")" = '42 -8 43 -2' ] &&
+    [ "$(xargs < "$fake/nice")" = '42 -5 43 -2' ] &&
         [ "$(cat "$fake/42/oom_score_adj" "$fake/43/oom_score_adj" "$fake/44/oom_score_adj" | xargs)" = '-500 -100 0' ]
 ); then ok "NUL-delimited WeRead and SegmentService command lines"; else notok "reader protection"; fi
 

@@ -166,7 +166,7 @@ start_helpers() {
     if [ "${VDMEMD:-1}" != 0 ] && [ -x "$VD/bin/vdmemd" ]; then
         _vmp=$(cat "$W/vdmemd.pid" 2>/dev/null)
         if ! { [ -n "$_vmp" ] && kill -0 "$_vmp" 2>/dev/null; }; then
-            ( cd / && exec env VDMEMD_FREEZE="${VDMEMD_FREEZE:-1}" VDMEMD_PARASITE="${VDMEMD_PARASITE:-1}" VDMEMD_EXCLUDE="${VDMEMD_EXCLUDE:-}" IDLE_FREEZE_EXCLUDE="${IDLE_FREEZE_EXCLUDE:-}" "$VD/bin/vdmemd" -w "$W" -x "$X" ) </dev/null >>$W/vdmemd.log 2>&1 &
+            ( cd / && exec env VDMEMD_FREEZE="${VDMEMD_FREEZE:-1}" VDMEMD_PARASITE="${VDMEMD_PARASITE:-1}" VDMEMD_EXCLUDE="${VDMEMD_EXCLUDE:-}" IDLE_FREEZE_EXCLUDE="${IDLE_FREEZE_EXCLUDE:-}" "$VD/bin/vdmemd" -w "$W" -x "$X" -i 1000 --touch-ts "$X/touch_ts" ) </dev/null >>$W/vdmemd.log 2>&1 &
             echo $! > "$W/vdmemd.pid"
         fi
     fi
@@ -411,6 +411,10 @@ framework_stop || { t "cannot pause kindle ui"; vd_notice "VeraDroid：没能暂
 # Serialize splash drawing, but overlap the initial paint with preparation.
 [ -x "$FBINK" ] || { t "no fbink; continuing with framebuffer/eips fallback"; FBINK=; }
 display_prepare
+# Bridge veradroid-input default /dev/shm/veradroid/kfb/touch_ts to Mini's $X/touch_ts for vdmemd touch sprint.
+if [ "$X" != "/dev/shm/veradroid/kfb" ] && [ ! -e /dev/shm/veradroid/kfb ] && [ ! -L /dev/shm/veradroid/kfb ]; then
+    mkdir -p /dev/shm/veradroid 2>/dev/null && ln -s "$X" /dev/shm/veradroid/kfb 2>/dev/null || true
+fi
 [ -z "${_notice_pid:-}" ] || wait "$_notice_pid" 2>/dev/null || true
 splash_after_stop &
 type mini_preinstall_apk_pending >/dev/null 2>&1 && mini_preinstall_apk_pending && mini_installing_flag_set

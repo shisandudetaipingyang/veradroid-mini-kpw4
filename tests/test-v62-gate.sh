@@ -27,8 +27,8 @@ if grep -qx 'KFB_SMOOTH=2' "$boot/mini-config.conf" &&
    grep -qx 'APP_COMPILE=off' "$boot/mini-config.conf" &&
    grep -qx 'READAHEAD_KB=64' "$boot/mini-config.conf" &&
    grep -qx 'LOOP_READAHEAD_KB=32' "$boot/mini-config.conf" &&
-   grep -qx 'BOOST_MS=1000' "$boot/mini-config.conf"; then
-    ok "Mini packer defaults, 64/32 KiB read-ahead and 1000 ms boost"
+   grep -qx 'BOOST_MS=2000' "$boot/mini-config.conf"; then
+    ok "Mini packer defaults, 64/32 KiB read-ahead and 2000 ms boost"
 else
     fail "Mini packer defaults or boost"
 fi
@@ -46,8 +46,15 @@ else
     fail "PW4 502 MB memory/IO budget guardrail violated"
 fi
 
+if grep -Fq -- '-i 1000 --touch-ts "$X/touch_ts"' "$boot/veradroid.sh" &&
+   grep -Fq -- '-i 1000 --touch-ts "$X/touch_ts"' "$boot/lib/watchdog.sh"; then
+    ok "vdmemd uses 1000 ms cadence and Mini touch_ts path"
+else
+    fail "vdmemd interval or touch_ts wiring"
+fi
+
 if ( . "$boot/mini-config.conf" && [ "$KFB_HWC:$KFB_HZ" = 1:15 ] ); then
-    ok "Mini uses the 20 Hz HWC preset"
+    ok "Mini uses the 15 Hz HWC preset"
 else
     fail "Mini HWC frame pacing"
 fi
